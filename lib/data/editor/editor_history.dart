@@ -23,7 +23,15 @@ class EditorHistory {
 
   /// The last saved state in the history.
   /// This is used to determine whether an autosave is needed.
-  Historic? _lastSaved;
+  EditorSavepoint _lastSaved = (generation: 0, change: null, untracked: 0);
+  var _generation = 0;
+  var _untracked = 0;
+
+  EditorSavepoint get savepoint => (
+    generation: _generation,
+    change: _past.lastOrNull,
+    untracked: _untracked,
+  );
 
   /// True if redo is possible.
   /// We don't directly clear [_future] because we sometimes need to
@@ -39,6 +47,7 @@ class EditorHistory {
     if (_past.isEmpty) throw Exception('Nothing to undo');
     final item = _past.removeLast();
     _future.add(item);
+    _generation++;
     return item;
   }
 
@@ -51,6 +60,7 @@ class EditorHistory {
     if (_future.isEmpty) throw Exception('Nothing to redo');
     final item = _future.removeLast();
     _past.add(item);
+    _generation++;
     return item;
   }
 
@@ -82,6 +92,7 @@ class EditorHistory {
     );
 
     _past.add(item);
+    _generation++;
     if (_past.length > maxHistoryLength) _past.removeAt(0);
     _isRedoPossible = false;
   }
@@ -89,8 +100,13 @@ class EditorHistory {
   /// Marks the last change as saved to disk.
   /// This does not modify the history stacks, but allows us to know
   /// whether the current state is saved or not.
-  void markLastChangeAsSaved() {
-    _lastSaved = _past.lastOrNull;
+  void markLastChangeAsSaved() => markSaved(savepoint);
+
+  void markSaved(EditorSavepoint committed) => _lastSaved = committed;
+
+  void recordUntrackedChange() {
+    _generation++;
+    _untracked++;
   }
 
   /// Whether the current state is saved to disk.
@@ -99,7 +115,8 @@ class EditorHistory {
   /// not whether _past is empty. This is because _past items can be discarded
   /// if the history exceeds [maxHistoryLength].
   bool get isCurrentStateSaved {
-    return _past.lastOrNull == _lastSaved;
+    return identical(_past.lastOrNull, _lastSaved.change) &&
+        _untracked == _lastSaved.untracked;
   }
 
   /// Removes the last history item due to a rejected stroke.
@@ -119,6 +136,7 @@ class EditorHistory {
       (_past.last as HistoricAdd).images.isEmpty,
       'Accidental strokes should not contain images',
     );
+    _generation++;
     return _past.removeLast();
   }
 
@@ -140,6 +158,8 @@ class EditorHistory {
     _future.clear();
   }
 }
+
+typedef EditorSavepoint = ({int generation, Historic? change, int untracked});
 
 /// A history item representing a change in the editor state.
 sealed class Historic {

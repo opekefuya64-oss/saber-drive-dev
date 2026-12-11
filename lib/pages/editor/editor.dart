@@ -163,6 +163,10 @@ class EditorState extends State<Editor> {
 
   ValueNotifier<SavingState> savingState = ValueNotifier(SavingState.saved);
   Timer? _delayedSaveTimer;
+  Future<void>? _saveTask;
+  AppLifecycleListener? _saveLifecycle;
+  var _leaving = false;
+  var _disposing = false;
   Timer? _watchServerTimer;
 
   // used to prevent accidentally drawing when pinch zooming
@@ -184,6 +188,10 @@ class EditorState extends State<Editor> {
   @override
   void initState() {
     DynamicMaterialApp.addFullscreenListener(_setState);
+    _saveLifecycle = AppLifecycleListener(
+      onHide: () => unawaited(saveToFile()),
+      onDetach: () => unawaited(saveToFile()),
+    );
 
     _initAsync();
     _assignKeybindings();
@@ -193,6 +201,7 @@ class EditorState extends State<Editor> {
 
   void _initAsync() async {
     final filePath = await widget.initialPath;
+    if (!mounted || _disposing) return;
     filenameTextEditingController.text = p.basename(filePath);
 
     if (needsNaming) {
@@ -204,13 +213,21 @@ class EditorState extends State<Editor> {
 
     await _loadCoreInfo(filePath);
 
-    if (widget.pdfPath != null) {
+    if (mounted && !_disposing && widget.pdfPath != null) {
       await importPdfFromFilePath(widget.pdfPath!);
     }
   }
 
   Future _loadCoreInfo(String filePath) async {
-    coreInfo = await EditorCoreInfo.loadFromFilePath(filePath);
+    await saveToFile();
+    if (_disposing || !history.isCurrentStateSaved) return;
+    final loaded = await EditorCoreInfo.loadFromFilePath(filePath);
+    if (_disposing || !history.isCurrentStateSaved || _saveTask != null) {
+      loaded.dispose();
+      return;
+    }
+    coreInfo = loaded;
+    history = EditorHistory();
     if (coreInfo.readOnly) {
       log.info('Loaded file as read-only: ${coreInfo.readOnlyReason}');
     }
@@ -225,11 +242,11 @@ class EditorState extends State<Editor> {
       for (final page in coreInfo.pages) {
         page.backgroundImage?.onMoveImage = onMoveImage;
         page.backgroundImage?.onDeleteImage = onDeleteImage;
-        page.backgroundImage?.onMiscChange = autosaveAfterDelay;
+        page.backgroundImage?.onMiscChange = _saveUntrackedChange;
         for (final image in page.images) {
           image.onMoveImage = onMoveImage;
           image.onDeleteImage = onDeleteImage;
-          image.onMiscChange = autosaveAfterDelay;
+          image.onMiscChange = _saveUntrackedChange;
         }
       }
     }
@@ -976,126 +993,160 @@ class EditorState extends State<Editor> {
     syncer.downloader.bringToFront(syncFile);
   }
 
+  void _saveUntrackedChange() {
+    history.recordUntrackedChange();
+    autosaveAfterDelay();
+  }
+
   void autosaveAfterDelay() {
-    if (history.isCurrentStateSaved) return cancelAutosaveAndMarkSaved();
-
-    late final void Function() callback;
-
-    void startTimer() {
-      _delayedSaveTimer?.cancel();
-      if (stows.autosaveDelay.value < 0) return;
-      _delayedSaveTimer = Timer(
-        Duration(milliseconds: stows.autosaveDelay.value),
-        callback,
-      );
+    if (_saveTask != null) return;
+    if (history.isCurrentStateSaved && !_renameRequested) {
+      cancelAutosaveAndMarkSaved();
+      return;
     }
 
-    callback = () {
-      if (Pen.currentStroke != null) {
-        // don't save yet if the pen is currently drawing
-        startTimer();
-        return;
-      }
-      saveToFile();
-    };
-
     savingState.value = .waitingToSave;
-    startTimer();
+    _delayedSaveTimer?.cancel();
+    final delay = stows.autosaveDelay.value;
+    if (delay < 0) return;
+    _delayedSaveTimer = Timer(Duration(milliseconds: delay), () {
+      if (Pen.currentStroke != null) {
+        autosaveAfterDelay();
+      } else {
+        unawaited(saveToFile());
+      }
+    });
   }
 
   void cancelAutosaveAndMarkSaved() {
+    if (_saveTask != null) return;
     _delayedSaveTimer?.cancel();
     savingState.value = .saved;
     history.markLastChangeAsSaved();
   }
 
-  Future<void> saveToFile() async {
-    if (coreInfo.readOnly) return;
-
-    switch (savingState.value) {
-      case .saved:
-        // avoid saving if nothing has changed
-        return;
-      case .saving:
-        // avoid saving if already saving
-        log.warning('saveToFile() called while already saving');
-        return;
-      case .waitingToSave:
-        // continue
-        _delayedSaveTimer?.cancel();
-        savingState.value = .saving;
+  Future<void> saveToFile() {
+    if (_saveTask case final active?) return active;
+    if (coreInfo.readOnly) return Future.value();
+    if (history.isCurrentStateSaved && !_renameRequested) {
+      cancelAutosaveAndMarkSaved();
+      return Future.value();
     }
-    if (history.isCurrentStateSaved) return cancelAutosaveAndMarkSaved();
 
-    await _renameFileNow();
+    _delayedSaveTimer?.cancel();
+    // Publish the task before serialization or any synchronous callbacks.
+    final task = Future<void>.microtask(_drainSaves).whenComplete(() {
+      _saveTask = null;
+      if (savingState.value == .saved && !history.isCurrentStateSaved) {
+        autosaveAfterDelay();
+      }
+    });
+    _saveTask = task;
+    savingState.value = .saving;
+    return task;
+  }
 
-    final filePath = coreInfo.filePath + Editor.extension;
-    final Uint8List bson;
-    final OrderedAssetCache assets;
-    coreInfo.assetCache.allowRemovingAssets = false;
+  Future<void> _drainSaves() async {
     try {
-      (bson, assets) = coreInfo.saveToBinary(
-        currentPageIndex: currentPageIndex,
-      );
-    } finally {
-      coreInfo.assetCache.allowRemovingAssets = true;
-    }
-    try {
-      await Future.wait([
-        FileManager.writeFile(filePath, bson, awaitWrite: true),
-        for (int i = 0; i < assets.length; ++i)
-          assets
-              .getBytes(i)
-              .then(
-                (bytes) => FileManager.writeFile(
-                  '$filePath.$i',
-                  bytes,
-                  awaitWrite: true,
+      while (true) {
+        _renameTimer?.cancel();
+        _renameRequested = false;
+        await _renameFileNow();
+
+        final filePath = coreInfo.filePath + Editor.extension;
+        final captured = history.savepoint;
+        final Uint8List bson;
+        final OrderedAssetCache assets;
+        coreInfo.assetCache.allowRemovingAssets = false;
+        try {
+          (bson, assets) = coreInfo.saveToBinary(
+            currentPageIndex: mounted && !_disposing
+                ? currentPageIndex
+                : _lastCurrentPageIndex,
+          );
+        } finally {
+          coreInfo.assetCache.allowRemovingAssets = true;
+        }
+
+        await Future.wait([
+          FileManager.writeFile(filePath, bson, awaitWrite: true),
+          for (int i = 0; i < assets.length; ++i)
+            assets
+                .getBytes(i)
+                .then(
+                  (bytes) => FileManager.writeFile(
+                    '$filePath.$i',
+                    bytes,
+                    awaitWrite: true,
+                  ),
                 ),
-              ),
-        FileManager.removeUnusedAssets(filePath, numAssets: assets.length),
-      ]);
+          FileManager.removeUnusedAssets(filePath, numAssets: assets.length),
+        ]);
+        history.markSaved(captured);
+        if (_saveChangedSince(captured)) continue;
+
+        if (mounted && !_disposing && !_leaving) {
+          await _writePreview(filePath, captured);
+          if (_saveChangedSince(captured)) continue;
+        }
+        break;
+      }
       savingState.value = .saved;
-      history.markLastChangeAsSaved();
     } catch (e, st) {
       log.severe('Failed to save file: $e', e, st);
       savingState.value = .waitingToSave;
       if (kDebugMode) rethrow;
-      return;
     }
+  }
 
-    if (!mounted) return;
-    final page = coreInfo.pages.first;
-    final previewHeight = page.previewHeight(lineHeight: coreInfo.lineHeight);
-    final thumbnailSize = Size(720, 720 * previewHeight / page.size.width);
-    final thumbnail = await EditorExporter.screenshotPage(
-      coreInfo: coreInfo,
-      pageIndex: 0,
-      rasterizeAllStrokes: true,
-      targetSize: thumbnailSize,
-      cropHeight: previewHeight,
-      pixelRatio: 1,
-    );
-    final thumbnailPng = await thumbnail.toByteData(format: .png);
-    thumbnail.dispose();
-    await FileManager.writeFile(
-      // Note that this ends with .sbn2.p
-      '$filePath.p',
-      thumbnailPng!.buffer.asUint8List(),
-      awaitWrite: true,
-    );
+  bool _saveChangedSince(EditorSavepoint captured) =>
+      history.savepoint.generation != captured.generation || _renameRequested;
+
+  Future<void> _writePreview(String filePath, EditorSavepoint captured) async {
+    try {
+      final page = coreInfo.pages.first;
+      final previewHeight = page.previewHeight(lineHeight: coreInfo.lineHeight);
+      final thumbnail = await EditorExporter.screenshotPage(
+        coreInfo: coreInfo,
+        pageIndex: 0,
+        rasterizeAllStrokes: true,
+        targetSize: Size(720, 720 * previewHeight / page.size.width),
+        cropHeight: previewHeight,
+        pixelRatio: 1,
+      );
+      try {
+        final png = await thumbnail.toByteData(format: .png);
+        if (!_disposing && !_saveChangedSince(captured) && png != null) {
+          await FileManager.writeFile(
+            '$filePath.p',
+            png.buffer.asUint8List(),
+            awaitWrite: true,
+          );
+        }
+      } finally {
+        thumbnail.dispose();
+      }
+    } catch (error, stack) {
+      log.warning('Failed to update note preview', error, stack);
+    }
   }
 
   late final _filenameFormKey = GlobalKey<FormState>();
   late final filenameTextEditingController = TextEditingController();
   Timer? _renameTimer;
+  var _renameRequested = false;
   void renameFile([String? _]) {
+    _renameRequested = true;
     _renameTimer?.cancel();
-    _renameTimer = Timer(const Duration(seconds: 5), _renameFileNow);
+    _renameTimer = Timer(const Duration(seconds: 5), () {
+      unawaited(saveToFile());
+    });
+    if (_saveTask == null) savingState.value = .waitingToSave;
   }
 
   Future<void> _renameFileNow() async {
-    final newName = filenameTextEditingController.text.trim();
+    final input = filenameTextEditingController.text;
+    final newName = input.trim();
     if (newName == coreInfo.fileName) return;
 
     if (_filenameFormKey.currentState?.validate() ??
@@ -1112,7 +1163,7 @@ class EditorState extends State<Editor> {
     }
 
     final actualName = coreInfo.fileName;
-    if (actualName != newName) {
+    if (actualName != newName && filenameTextEditingController.text == input) {
       // update text field if renamed differently
       filenameTextEditingController.value = filenameTextEditingController.value
           .copyWith(
@@ -1211,7 +1262,7 @@ class EditorState extends State<Editor> {
             pageSize: coreInfo.pages[currentPageIndex].size,
             onMoveImage: onMoveImage,
             onDeleteImage: onDeleteImage,
-            onMiscChange: autosaveAfterDelay,
+            onMiscChange: _saveUntrackedChange,
             onLoad: () => setState(() {}),
             assetCache: coreInfo.assetCache,
           ),
@@ -1226,7 +1277,7 @@ class EditorState extends State<Editor> {
             pageSize: coreInfo.pages[currentPageIndex].size,
             onMoveImage: onMoveImage,
             onDeleteImage: onDeleteImage,
-            onMiscChange: autosaveAfterDelay,
+            onMiscChange: _saveUntrackedChange,
             onLoad: () => setState(() {}),
             assetCache: coreInfo.assetCache,
           ),
@@ -1345,7 +1396,7 @@ class EditorState extends State<Editor> {
           naturalSize: pdfPage.size,
           onMoveImage: onMoveImage,
           onDeleteImage: onDeleteImage,
-          onMiscChange: autosaveAfterDelay,
+          onMiscChange: _saveUntrackedChange,
           onLoad: () => setState(() {}),
           assetCache: coreInfo.assetCache,
         ),
@@ -1740,17 +1791,9 @@ class EditorState extends State<Editor> {
         // don't allow user to go back until saving is done
         return PopScope(
           canPop: savingState == .saved,
-          onPopInvokedWithResult: (didPop, _) {
-            switch (savingState) {
-              case .waitingToSave:
-                assert(!didPop);
-                saveToFile(); // trigger save now
-                snackBarNeedsToSaveBeforeExiting();
-              case .saving:
-                assert(!didPop);
-                snackBarNeedsToSaveBeforeExiting();
-              case .saved:
-                break;
+          onPopInvokedWithResult: (didPop, result) {
+            if (!didPop && savingState != .saved) {
+              unawaited(_leaveAfterSave(result));
             }
           },
           child: child!,
@@ -1849,6 +1892,22 @@ class EditorState extends State<Editor> {
     );
   }
 
+  Future<void> _leaveAfterSave(Object? result) async {
+    if (_leaving || !mounted) return;
+    _leaving = true;
+    final route = ModalRoute.of(context);
+    final navigator = Navigator.of(context);
+    snackBarNeedsToSaveBeforeExiting();
+    try {
+      await saveToFile();
+      if (mounted && route?.isCurrent == true && savingState.value == .saved) {
+        navigator.pop(result);
+      }
+    } finally {
+      _leaving = false;
+    }
+  }
+
   void snackBarNeedsToSaveBeforeExiting() {
     if (!mounted) return;
     ScaffoldMessenger.of(
@@ -1882,13 +1941,13 @@ class EditorState extends State<Editor> {
         if (coreInfo.readOnly) return;
         coreInfo.lineHeight = lineHeight;
         stows.lastLineHeight.value = lineHeight;
-        autosaveAfterDelay();
+        _saveUntrackedChange();
       }),
       setLineThickness: (lineThickness) => setState(() {
         if (coreInfo.readOnly) return;
         coreInfo.lineThickness = lineThickness;
         stows.lastLineThickness.value = lineThickness;
-        autosaveAfterDelay();
+        _saveUntrackedChange();
       }),
       removeBackgroundImage: () => setState(() {
         if (coreInfo.readOnly) return;
@@ -1898,7 +1957,7 @@ class EditorState extends State<Editor> {
         page.images.add(page.backgroundImage!);
         page.backgroundImage = null;
 
-        autosaveAfterDelay();
+        _saveUntrackedChange();
       }),
       redrawImage: () => setState(() {}),
       clearPage: () {
@@ -1907,14 +1966,16 @@ class EditorState extends State<Editor> {
       clearAllPages: clearAllPages,
       redrawAndSave: () => setState(() {
         if (coreInfo.readOnly) return;
-        autosaveAfterDelay();
+        _saveUntrackedChange();
       }),
       pickPhotos: _pickPhotos,
       importPdf: importPdf,
       canRasterPdf: Editor.canRasterPdf,
       getIsWatchingServer: () => _watchServerTimer?.isActive ?? false,
-      setIsWatchingServer: (bool watch) {
+      setIsWatchingServer: (bool watch) async {
         if (watch) {
+          await saveToFile();
+          if (!mounted || savingState.value != .saved) return;
           _watchServerTimer ??= Timer.periodic(
             const Duration(seconds: 5),
             (_) => _refreshCurrentNote(),
@@ -1969,7 +2030,7 @@ class EditorState extends State<Editor> {
         CanvasImage.activeListener
             .notifyListenersPlease(); // un-select active image
 
-        autosaveAfterDelay();
+        _saveUntrackedChange();
         setState(() {});
       },
       currentTool: currentTool,
@@ -1983,7 +2044,7 @@ class EditorState extends State<Editor> {
       currentPageIndex: currentPageIndex,
       redrawAndSave: () => setState(() {
         if (coreInfo.readOnly) return;
-        autosaveAfterDelay();
+        _saveUntrackedChange();
       }),
       insertPageAfter: insertPageAfter,
       duplicatePage: (int pageIndex) => setState(() {
@@ -2142,7 +2203,8 @@ class EditorState extends State<Editor> {
 
   @override
   void dispose() {
-    unawaited(_cleanUpAsync());
+    _disposing = true;
+    _saveLifecycle?.dispose();
 
     DynamicMaterialApp.removeFullscreenListener(_setState);
 
@@ -2159,19 +2221,17 @@ class EditorState extends State<Editor> {
     stows.lastPencilOptions.notifyListeners();
     stows.lastShapePenOptions.notifyListeners();
 
+    unawaited(_cleanUpAsync());
     super.dispose();
   }
 
   Future<void> _cleanUpAsync() async {
     try {
-      if (_renameTimer?.isActive ?? false) {
-        _renameTimer!.cancel();
-        await _renameFileNow();
-        filenameTextEditingController.dispose();
-      }
       await saveToFile();
     } finally {
-      coreInfo.dispose();
+      _renameTimer?.cancel();
+      filenameTextEditingController.dispose();
+      if (!identical(coreInfo, EditorCoreInfo.placeholder)) coreInfo.dispose();
     }
   }
 }

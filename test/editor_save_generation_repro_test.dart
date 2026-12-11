@@ -1,90 +1,186 @@
+import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:logging/logging.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:perfect_freehand/perfect_freehand.dart';
 import 'package:saber/components/canvas/_stroke.dart';
-import 'package:saber/components/canvas/save_indicator.dart';
 import 'package:saber/data/editor/editor_core_info.dart';
 import 'package:saber/data/editor/editor_history.dart';
 import 'package:saber/data/editor/page.dart';
 import 'package:saber/data/file_manager/file_manager.dart';
 import 'package:saber/data/flavor_config.dart';
+import 'package:saber/i18n/strings.g.dart';
 import 'package:saber/pages/editor/editor.dart';
 
+import 'utils/test_editor.dart';
 import 'utils/test_mock_channel_handlers.dart';
+
+enum _EditDuringSave { draw, undo, undoRedo, untracked }
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  test('upstream reproducer: save marks a newer unsaved stroke as saved', () async {
-    final directory = await Directory.systemTemp.createTemp('saber-save-race-');
+  for (final edit in _EditDuringSave.values) {
+    test('${edit.name} during a write is included by the next save', () async {
+      final directory = await Directory.systemTemp.createTemp(
+        'saber-save-race-',
+      );
+      addTearDown(() => directory.delete(recursive: true));
+      setupMockPathProvider();
+      setupMockFlutterSecureStorage();
+      FlavorConfig.setup();
+      await FileManager.init(
+        documentsDirectory: directory.path,
+        shouldWatchRootDirectory: false,
+      );
+
+      const path = '/phase1-generation-race';
+      final page = EditorPage();
+      // The real save path runs without the widget or an unrelated thumbnail.
+      final editor = EditorState()
+        ..coreInfo = (EditorCoreInfo(filePath: path)..pages.add(page))
+        ..filenameTextEditingController.text = 'phase1-generation-race';
+      addTearDown(editor.filenameTextEditingController.dispose);
+
+      void drawStroke(double x) {
+        final stroke =
+            Stroke(
+                color: Colors.black,
+                pressureEnabled: false,
+                options: StrokeOptions(size: 4),
+                pageIndex: 0,
+                page: page,
+                toolId: .ballpointPen,
+              )
+              ..points.addAll([
+                PointVector.fromOffset(offset: Offset(x, 20)),
+                PointVector.fromOffset(offset: Offset(x + 30, 50)),
+              ]);
+        page.strokes.add(stroke);
+        editor.history.recordChange(HistoricAdd(strokes: [stroke], images: []));
+        editor.autosaveAfterDelay();
+      }
+
+      drawStroke(20);
+      final previousLevel = Logger.root.level;
+      Logger.root.level = Level.FINE;
+      var writes = 0;
+      List<int>? firstCommit;
+      Future<void>? concurrentSave;
+      final writeListener = FileManager.log.onRecord.listen((record) {
+        // The main file write begins after saveToBinary has captured the data.
+        if (record.message != 'Writing to $path${Editor.extension}') return;
+        writes++;
+        if (writes == 1) {
+          switch (edit) {
+            case .draw:
+              drawStroke(100);
+            case .undo:
+              editor.undo();
+            case .undoRedo:
+              editor.undo();
+              editor.redo();
+            case .untracked:
+              editor.coreInfo.lineHeight += 4;
+              editor.history.recordUntrackedChange();
+              editor.autosaveAfterDelay();
+          }
+          concurrentSave = editor.saveToFile();
+        } else if (writes == 2) {
+          firstCommit = FileManager.getFile(path + Editor.extension)
+              .readAsBytesSync();
+        }
+      });
+      try {
+        final initialSave = editor.saveToFile();
+        await initialSave;
+        expect(concurrentSave, same(initialSave));
+        expect(writes, 2);
+        final first = await EditorCoreInfo.loadFromFileContents(
+          path: path,
+          bsonBytes: Uint8List.fromList(firstCommit!),
+          onlyFirstPage: true,
+        );
+        final latest = await EditorCoreInfo.loadFromFileContents(
+          path: path,
+          bsonBytes: await FileManager.readFile(path + Editor.extension),
+          onlyFirstPage: true,
+        );
+        expect(first.pages.first.strokes, hasLength(1));
+        final count = switch (edit) {
+          .draw => 2,
+          .undo => 0,
+          _ => 1,
+        };
+        expect(latest.pages.first.strokes, hasLength(count));
+        expect(page.strokes, hasLength(count));
+        expect(
+          latest.lineHeight,
+          first.lineHeight + (edit == .untracked ? 4 : 0),
+        );
+        expect(editor.history.isCurrentStateSaved, isTrue);
+      } finally {
+        await writeListener.cancel();
+        Logger.root.level = previousLevel;
+      }
+    }, timeout: const Timeout(Duration(seconds: 30)));
+  }
+
+  testWidgets('back waits for pending ink before leaving the editor', (
+    tester,
+  ) async {
+    final directory = Directory.systemTemp.createTempSync('saber-save-exit-');
     addTearDown(() => directory.delete(recursive: true));
     setupMockPathProvider();
     setupMockFlutterSecureStorage();
+    setupMockPrinting();
+    setupMockWindowManager();
     FlavorConfig.setup();
     await FileManager.init(
       documentsDirectory: directory.path,
       shouldWatchRootDirectory: false,
     );
-
-    const path = '/phase1-generation-race';
-    final page = EditorPage();
-    // The real save path runs without the widget or an unrelated thumbnail.
-    final editor = EditorState()
-      ..coreInfo = (EditorCoreInfo(filePath: path)..pages.add(page))
-      ..filenameTextEditingController.text = 'phase1-generation-race';
-    addTearDown(editor.filenameTextEditingController.dispose);
-
-    void drawStroke(double x) {
-      final stroke =
-          Stroke(
-              color: Colors.black,
-              pressureEnabled: false,
-              options: StrokeOptions(size: 4),
-              pageIndex: 0,
-              page: page,
-              toolId: .ballpointPen,
-            )
-            ..points.addAll([
-              PointVector.fromOffset(offset: Offset(x, 20)),
-              PointVector.fromOffset(offset: Offset(x + 30, 50)),
-            ]);
-      page.strokes.add(stroke);
-      editor.history.recordChange(HistoricAdd(strokes: [stroke], images: []));
-      editor.savingState.value = SavingState.waitingToSave;
-    }
-
-    drawStroke(20);
-    final previousLevel = Logger.root.level;
-    Logger.root.level = Level.FINE;
-    var injected = false;
-    final writeListener = FileManager.log.onRecord.listen((record) {
-      // The main file write begins after saveToBinary has captured the data.
-      if (injected || record.message != 'Writing to $path${Editor.extension}') {
-        return;
+    const path = '/exit-save';
+    final navigation = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(
+      TranslationProvider(
+        child: MaterialApp(
+          navigatorKey: navigation,
+          home: const Scaffold(body: Text('Library')),
+        ),
+      ),
+    );
+    final navigator = navigation.currentState!;
+    var exited = false;
+    unawaited(
+      navigator
+          .push<void>(
+            MaterialPageRoute<void>(builder: (_) => Editor(path: path)),
+          )
+          .then((_) => exited = true),
+    );
+    await tester.pumpAndSettle();
+    final editor = tester.state<EditorState>(find.byType(Editor));
+    await tester.runAsync(() async {
+      while (editor.coreInfo.filePath != path) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
       }
-      injected = true;
-      drawStroke(100);
     });
-    try {
-      await editor.saveToFile();
-      expect(injected, isTrue);
-      final bytes = await FileManager.readFile(path + Editor.extension);
-      final saved = await EditorCoreInfo.loadFromFileContents(
-        path: path,
-        bsonBytes: bytes!,
-        onlyFirstPage: true,
-      );
+    await tester.pumpAndSettle();
+    editor.drawTestStroke();
+    await tester.pump();
+    await tester.runAsync(() async {
+      await navigator.maybePop();
+      for (var i = 0; i < 500 && !exited; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      final saved = await EditorCoreInfo.loadFromFilePath(path);
       expect(saved.pages.first.strokes, hasLength(1));
-      expect(page.strokes, hasLength(2));
-      // Characterize the upstream bug. After fixing it, invert this expectation
-      // and assert that the next commit actually contains both strokes.
-      expect(editor.history.isCurrentStateSaved, isTrue);
-    } finally {
-      await writeListener.cancel();
-      Logger.root.level = previousLevel;
-    }
+    });
+    await tester.pumpAndSettle();
+    expect(find.byType(Editor), findsNothing);
   }, timeout: const Timeout(Duration(seconds: 30)));
 }

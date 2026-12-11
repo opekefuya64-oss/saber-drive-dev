@@ -253,6 +253,7 @@ class const App({super.key}) extends StatefulWidget {
       GoRoute(
         path: RoutePaths.edit,
         builder: (context, state) => Editor(
+          key: ValueKey(state.uri),
           path: state.uri.queryParameters['path'],
           pdfPath: state.uri.queryParameters['pdfPath'],
         ),
