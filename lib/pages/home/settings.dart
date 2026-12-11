@@ -31,6 +31,7 @@ import 'package:saber/data/routes.dart';
 import 'package:saber/data/sentry/sentry_init.dart';
 import 'package:saber/data/tools/shape_pen.dart';
 import 'package:saber/i18n/strings.g.dart';
+import 'package:saber/pages/home/drive_lab_page.dart';
 import 'package:stow/stow.dart';
 
 class const SettingsPage({super.key}) extends StatefulWidget {
@@ -190,6 +191,16 @@ class _SettingsPageState extends State<SettingsPage> {
             sliver: SliverList.list(
               children: [
                 const NextcloudProfile(),
+                if (!kIsWeb && Platform.isAndroid)
+                  SettingsButton(
+                    title: 'Google Drive test',
+                    icon: Icons.cloud_outlined,
+                    onPressed: () => Navigator.of(context).push<void>(
+                      MaterialPageRoute<void>(
+                        builder: (_) => const DriveLabPage(),
+                      ),
+                    ),
+                  ),
                 const Padding(padding: .all(8), child: AppInfo()),
                 SettingsSubtitle(subtitle: t.settings.prefCategories.general),
                 SettingsDropdown(
@@ -571,9 +582,10 @@ class _SettingsPageState extends State<SettingsPage> {
                       }
                     },
                   ),
-                if (requiresManualUpdates ||
-                    stows.shouldCheckForUpdates.value !=
-                        stows.shouldCheckForUpdates.defaultValue) ...[
+                if (UpdateManager.usesUpstreamReleases &&
+                    (requiresManualUpdates ||
+                        stows.shouldCheckForUpdates.value !=
+                            stows.shouldCheckForUpdates.defaultValue)) ...[
                   SettingsSwitch(
                     title: t.settings.prefLabels.shouldCheckForUpdates,
                     icon: Icons.system_update,

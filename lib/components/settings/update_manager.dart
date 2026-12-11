@@ -15,6 +15,9 @@ import 'package:saber/data/version.dart' as version;
 abstract class UpdateManager {
   static final log = Logger('UpdateManager');
 
+  // Every Android build on this branch uses the Drive Dev package and signer.
+  static bool get usesUpstreamReleases => kIsWeb || !Platform.isAndroid;
+
   static final Uri versionUrl = Uri.parse(
     'https://raw.githubusercontent.com/saber-notes/saber/main/lib/data/version.dart',
   );
@@ -31,6 +34,7 @@ abstract class UpdateManager {
     BuildContext context, {
     bool userTriggered = false,
   }) async {
+    if (!usesUpstreamReleases) return;
     if (!userTriggered) {
       if (status.value == .upToDate) {
         // check for updates if not already done

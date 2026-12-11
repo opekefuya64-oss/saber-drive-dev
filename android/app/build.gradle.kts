@@ -10,12 +10,13 @@ plugins {
 
 val keystoreProperties = Properties()
 val keystorePropertiesFile = rootProject.file("key.properties")
-val fallbackKeystorePropertiesFile = rootProject.file("fallback-key.properties")
 if (keystorePropertiesFile.exists()) {
     keystoreProperties.load(FileInputStream(keystorePropertiesFile))
-} else if (fallbackKeystorePropertiesFile.exists()) {
-    keystoreProperties.load(FileInputStream(fallbackKeystorePropertiesFile))
 }
+val driveDevStoreFile = providers.environmentVariable("SABER_DRIVE_KEYSTORE").orNull
+    ?: keystoreProperties.getProperty("storeFile")
+val driveDevStorePassword = providers.environmentVariable("SABER_DRIVE_STORE_PASSWORD").orNull
+    ?: keystoreProperties.getProperty("storePassword")
 
 android {
     namespace = "com.adilhanney.saber"
@@ -29,7 +30,7 @@ android {
 
     defaultConfig {
         // https://flutter.dev/to/review-gradle-config
-        applicationId = "com.adilhanney.saber"
+        applicationId = "com.adilhanney.saber.drivedev"
         // If you change this minSdk, also update patches/pre/remove_proprietary_dependencies.sh.
         minSdk = 26
         targetSdk = flutter.targetSdkVersion
@@ -39,10 +40,10 @@ android {
 
     signingConfigs {
         create("release") {
-            keyAlias = keystoreProperties["keyAlias"] as String
-            keyPassword = keystoreProperties["keyPassword"] as String
-            storeFile = keystoreProperties["storeFile"]?.let { file(it) }
-            storePassword = keystoreProperties["storePassword"] as String
+            keyAlias = keystoreProperties.getProperty("keyAlias", "saber-drive-dev")
+            keyPassword = keystoreProperties.getProperty("keyPassword") ?: driveDevStorePassword
+            storeFile = driveDevStoreFile?.let { file(it) }
+            storePassword = driveDevStorePassword
         }
     }
     buildTypes {
