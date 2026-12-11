@@ -71,7 +71,8 @@ class NoteFileGroupStore {
   static const storageName = '.saber-local-versions';
   static const _uuid = Uuid();
   static final _operations = <String, Future<void>>{};
-  static final _checked = <String, ({SnapshotPart part, DateTime modified})>{};
+  static final _checked =
+      <String, ({SnapshotPart part, DateTime modified, DateTime changed})>{};
 
   final Directory root;
   final FutureOr<void> Function(NoteCommitStage stage)? afterStage;
@@ -87,6 +88,11 @@ class NoteFileGroupStore {
 
   bool isWriting(String path) =>
       _operations.containsKey(_projection(path, 0).absolute.path);
+
+  bool hasProjectionOrJournal(String path) =>
+      _projection(path, 0).existsSync() ||
+      isWriting(path) ||
+      _pending(path).existsSync();
 
   Stream<NoteSnapshot> committedHeads() async* {
     if (!_journalDirectory.existsSync()) return;
@@ -307,7 +313,7 @@ class NoteFileGroupStore {
       final target = _projection(snapshot.path, index);
       final part = snapshot.members[index];
       if (!await _matches(target, part)) {
-        await _publishFile(_blob(part.digest), target);
+        await _publishFile(_blob(part.digest), target, part);
       }
       await afterStage?.call(index == 0 ? .body : .attachment);
     }
@@ -370,7 +376,7 @@ class NoteFileGroupStore {
           );
         }
         await blob.parent.create(recursive: true);
-        if (!blob.existsSync()) await staged.rename(blob.path);
+        if (!blob.existsSync()) await _publishChecked(staged, blob, checked);
       } finally {
         await _eraseStaging(staged);
       }
@@ -382,14 +388,27 @@ class NoteFileGroupStore {
     return checked;
   }
 
-  Future<void> _publishFile(File source, File target) async {
+  Future<void> _publishFile(File source, File target, SnapshotPart part) async {
     final staged = await _stageBytes(source.openRead());
     try {
+      if (!await _matches(staged, part)) {
+        throw const FileSystemException('Projected note member changed');
+      }
       await target.parent.create(recursive: true);
-      await staged.rename(target.path);
+      await _publishChecked(staged, target, part);
     } finally {
       await _eraseStaging(staged);
     }
+  }
+
+  Future<void> _publishChecked(
+    File staged,
+    File target,
+    SnapshotPart part,
+  ) async {
+    await staged.rename(target.path);
+    _checked.remove(staged.path);
+    _remember(target, part, await target.stat());
   }
 
   Future<void> _writeJson(File target, NoteSnapshot snapshot) async {
@@ -463,16 +482,30 @@ class NoteFileGroupStore {
     if (before.type != FileSystemEntityType.file || before.size != part.length)
       return false;
     final cached = _checked[file.path];
-    if (!force && cached?.part == part && cached?.modified == before.modified) {
+    if (!force &&
+        cached?.part == part &&
+        cached?.modified == before.modified &&
+        cached?.changed == before.changed) {
       return true;
     }
     if (await _hash(file) != part.digest) return false;
     final after = await file.stat();
-    if (after.modified != before.modified || after.size != before.size)
+    if (after.modified != before.modified ||
+        after.changed != before.changed ||
+        after.size != before.size) {
       return false;
-    if (_checked.length >= 2048) _checked.remove(_checked.keys.first);
-    _checked[file.path] = (part: part, modified: after.modified);
+    }
+    _remember(file, part, after);
     return true;
+  }
+
+  static void _remember(File file, SnapshotPart part, FileStat stat) {
+    if (_checked.length >= 2048) _checked.remove(_checked.keys.first);
+    _checked[file.path] = (
+      part: part,
+      modified: stat.modified,
+      changed: stat.changed,
+    );
   }
 
   static bool _sameGroup(List<SnapshotPart> a, List<SnapshotPart> b) {

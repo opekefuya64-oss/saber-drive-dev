@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:google_sign_in/google_sign_in.dart';
@@ -7,6 +8,9 @@ import 'package:path_provider/path_provider.dart';
 import 'package:saber/data/drive/drive_api.dart';
 import 'package:saber/data/drive/drive_authorization.dart';
 import 'package:saber/data/drive/drive_lab.dart';
+import 'package:saber/data/drive/queued_drive_sample.dart';
+import 'package:saber/data/editor/editor_core_info.dart';
+import 'package:saber/main.dart' show scheduleQueuedDriveSample;
 
 class DriveLabPage extends StatefulWidget {
   const new({super.key});
@@ -24,12 +28,16 @@ class _DriveLabPageState extends State<DriveLabPage> {
   Directory? _storage;
   DriveApi? _api;
   DriveLab? _lab;
+  QueuedDriveSample? _queuedSample;
+  Timer? _sourceWake;
+  AppLifecycleListener? _sourceLifecycle;
   var _busy = true;
   var _access = false;
 
   @override
   void initState() {
     super.initState();
+    _sourceLifecycle = AppLifecycleListener(onResume: _requestSourceWake);
     _setup();
   }
 
@@ -41,13 +49,15 @@ class _DriveLabPageState extends State<DriveLabPage> {
       if (!mounted) return;
       _storage = await Directory('${appStorage.path}/drive-phase-1').create();
       if (!mounted) return;
-      if (_clientId.text.isEmpty && _clientIdFile.existsSync()) {
-        final saved = await _clientIdFile.readAsString();
+      if (_clientIdFile.existsSync()) {
+        final saved = (await _clientIdFile.readAsString()).trim();
         if (!mounted) return;
-        _clientId.text = saved;
+        if (saved.isNotEmpty) _clientId.text = saved;
       }
       if (_clientId.text.isEmpty) return;
-      await _authorization.configure(_clientId.text.trim());
+      final clientId = _clientId.text.trim();
+      await _authorization.configure(clientId);
+      await _clientIdFile.writeAsString(clientId, flush: true);
       await _authorization.restore();
       await _refresh();
     } on GoogleSignInException catch (error) {
@@ -70,9 +80,11 @@ class _DriveLabPageState extends State<DriveLabPage> {
   }
 
   Future<void> _refresh() async {
+    _sourceWake?.cancel();
     _api?.close();
     _api = null;
     _lab = null;
+    _queuedSample = null;
     _access = false;
     final id = _authorization.storageIdentity;
     if (id == null || !await _authorization.hasDriveAccess() || !mounted)
@@ -81,6 +93,54 @@ class _DriveLabPageState extends State<DriveLabPage> {
     final api = DriveApi(http.Client(), _authorization.tokenProvider());
     _api = api;
     _lab = DriveLab(directory: _storage!, accountId: id, api: api);
+    final queued = QueuedDriveSample(_storage!, id);
+    await queued.activate();
+    if (mounted) {
+      _queuedSample = queued;
+      _requestSourceWake();
+    }
+  }
+
+  void _requestSourceWake() {
+    _sourceWake?.cancel();
+    if (!mounted || _queuedSample == null) return;
+    _sourceWake = Timer(const Duration(seconds: 6), () async {
+      if (_busy) {
+        _requestSourceWake();
+        return;
+      }
+      final queued = _queuedSample;
+      final api = _api;
+      if (queued == null || api == null) return;
+      try {
+        if (await queued.pump(api)) _requestSourceWake();
+      } on DriveFailure catch (error) {
+        _record('Queued source: $error');
+        if (error.code == .network) _requestSourceWake();
+      } on Exception {
+        _record('Queued source could not run');
+      }
+    });
+  }
+
+  Future<void> _queueSyntheticSource(DriveLab lab) async {
+    final queued = _queuedSample!;
+    final version = await queued.enqueue((version) {
+      final sample = EditorCoreInfo.fromJson(
+        {'v': EditorCoreInfo.sbnVersion, 'l': 32 + version % 100},
+        filePath: '/synthetic-ink',
+        onlyFirstPage: true,
+      );
+      try {
+        return sample.saveToBinary(currentPageIndex: 0).$1;
+      } finally {
+        sample.dispose();
+      }
+    });
+    _record('Synthetic source v$version saved in the test queue');
+    await queued.configureSourceFolder(await lab.initialize());
+    await scheduleQueuedDriveSample(queued.account);
+    _requestSourceWake();
   }
 
   Future<void> _run(String label, Future<void> Function() action) async {
@@ -116,6 +176,8 @@ class _DriveLabPageState extends State<DriveLabPage> {
 
   @override
   void dispose() {
+    _sourceWake?.cancel();
+    _sourceLifecycle?.dispose();
     _api?.close();
     _clientId.dispose();
     super.dispose();
@@ -176,6 +238,7 @@ class _DriveLabPageState extends State<DriveLabPage> {
               OutlinedButton(
                 onPressed: ready && account != null
                     ? () => _run('Sign out', () async {
+                        await _queuedSample?.deactivate();
                         await _authorization.signOut();
                         await _refresh();
                       })
@@ -208,6 +271,22 @@ class _DriveLabPageState extends State<DriveLabPage> {
                     _record('Downloaded size and checksum verified');
                   }),
                   child: const Text('Download and verify'),
+                ),
+                OutlinedButton(
+                  onPressed: () => _run(
+                    'Queue synthetic source',
+                    () => _queueSyntheticSource(lab),
+                  ),
+                  child: const Text('Queue synthetic source'),
+                ),
+                OutlinedButton(
+                  onPressed: () => _run('Resume source queue', () async {
+                    final queued = _queuedSample!;
+                    await queued.configureSourceFolder(await lab.initialize());
+                    await scheduleQueuedDriveSample(queued.account);
+                    if (await queued.pump(_api!)) _requestSourceWake();
+                  }),
+                  child: const Text('Resume source queue'),
                 ),
               ],
             ],

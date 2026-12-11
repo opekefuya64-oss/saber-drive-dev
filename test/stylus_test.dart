@@ -8,6 +8,8 @@ import 'package:saber/pages/editor/editor.dart';
 
 import 'utils/test_mock_channel_handlers.dart';
 
+var _nextTestNote = 0;
+
 void main() {
   group('Stylus', () {
     FlavorConfig.setup();
@@ -58,7 +60,11 @@ void main() {
 
 extension on WidgetTester {
   Future<EditorState> _pumpEditor() async {
-    await pumpWidget(MaterialApp(home: Editor(path: '/stylus-test')));
+    // The editor can finish its durable save after widget disposal. Each
+    // gesture test needs a new note regardless of the preceding test's save.
+    await pumpWidget(
+      MaterialApp(home: Editor(path: '/stylus-test-${++_nextTestNote}')),
+    );
     return state<EditorState>(find.byType(Editor));
   }
 

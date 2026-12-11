@@ -16,6 +16,7 @@ import 'package:pdfrx/pdfrx.dart';
 import 'package:printing/printing.dart';
 import 'package:saber/components/canvas/pencil_shader.dart';
 import 'package:saber/components/theming/dynamic_material_app.dart';
+import 'package:saber/data/drive/queued_drive_sample.dart';
 import 'package:saber/data/file_manager/file_manager.dart';
 import 'package:saber/data/flavor_config.dart';
 import 'package:saber/data/nextcloud/nc_http_overrides.dart';
@@ -124,6 +125,7 @@ Future<void> appRunner(List<String> args) async {
   HttpOverrides.global = NcHttpOverrides();
   runApp(SentryWidget(child: TranslationProvider(child: const App())));
   unawaited(FileManager.reconcileLocalIndex());
+  unawaited(_replayQueuedDriveSample());
   startSyncAfterLoaded();
   setupBackgroundSync();
 }
@@ -197,7 +199,8 @@ void setupBackgroundSync() {
 
 @pragma('vm:entry-point')
 void doBackgroundSync() {
-  Workmanager().executeTask((_, _) async {
+  Workmanager().executeTask((task, input) async {
+    if (task == driveQueueTestTask) return runQueuedDriveSampleWorker(input);
     FlavorConfig.setupFromEnvironment();
     StrokeOptionsExtension.setDefaults();
     Editor.canRasterPdf = false;
@@ -232,6 +235,30 @@ void doBackgroundSync() {
     );
     return completer.future;
   });
+}
+
+Future<void> scheduleQueuedDriveSample(String account) async {
+  if (!Platform.isAndroid) return;
+  final work = Workmanager();
+  await work.initialize(doBackgroundSync);
+  await work.registerOneOffTask(
+    '$driveQueueTestTask-$account',
+    driveQueueTestTask,
+    inputData: {'account': account},
+    initialDelay: const Duration(seconds: 6),
+    constraints: Constraints(networkType: NetworkType.connected),
+    existingWorkPolicy: ExistingWorkPolicy.keep,
+  );
+}
+
+Future<void> _replayQueuedDriveSample() async {
+  if (!Platform.isAndroid) return;
+  try {
+    final account = await QueuedDriveSample.activeAccount();
+    if (account != null) await scheduleQueuedDriveSample(account);
+  } on Exception {
+    Logger('DriveLab').warning('Unable to schedule the test source queue');
+  }
 }
 
 class const App({super.key}) extends StatefulWidget {
@@ -310,10 +337,17 @@ class const App({super.key}) extends StatefulWidget {
 
 class _AppState extends State<App> {
   StreamSubscription? _intentDataStreamSubscription;
+  AppLifecycleListener? _noteIndexLifecycle;
 
   @override
   void initState() {
     setupSharingIntent();
+    _noteIndexLifecycle = AppLifecycleListener(
+      onResume: () {
+        unawaited(FileManager.reconcileLocalIndex());
+        unawaited(_replayQueuedDriveSample());
+      },
+    );
     super.initState();
   }
 
@@ -345,6 +379,7 @@ class _AppState extends State<App> {
 
   @override
   void dispose() {
+    _noteIndexLifecycle?.dispose();
     _intentDataStreamSubscription?.cancel();
     super.dispose();
   }

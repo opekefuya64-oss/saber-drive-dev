@@ -290,6 +290,18 @@ class FileManager {
     }
   }
 
+  static Future<void> requestLocalSyncOnExit(String path) async {
+    if (!useLocalNoteGroups || path.isEmpty) return;
+    final store = noteGroups;
+    try {
+      final snapshot = await store.open(path);
+      if (snapshot == null) return;
+      await recordLocalSnapshot(noteIndexFile(store), snapshot, urgent: true);
+    } on Exception catch (error, stack) {
+      log.severe('Unable to prioritize the local note outbox', error, stack);
+    }
+  }
+
   /// Writes [toWrite] to [filePath].
   ///
   /// The file at [toPath] will have its last modified timestamp set to

@@ -358,7 +358,9 @@ class EditorCoreInfo {
     final groups = FileManager.useLocalNoteGroups && !onlyFirstPage
         ? FileManager.noteGroups
         : null;
-    final snapshot = await groups?.open(path, adopt: true);
+    final snapshot = groups != null && groups.hasProjectionOrJournal(path)
+        ? await groups.open(path, adopt: true)
+        : null;
     final bsonBytes = snapshot == null
         ? await FileManager.readFile(path + Editor.extension)
         : await groups!.member(snapshot, 0).readAsBytes();

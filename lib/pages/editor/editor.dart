@@ -219,7 +219,9 @@ class EditorState extends State<Editor> {
   }
 
   Future _loadCoreInfo(String filePath) async {
-    await saveToFile();
+    if (_saveTask != null || !history.isCurrentStateSaved || _renameRequested) {
+      await saveToFile();
+    }
     if (_disposing || !history.isCurrentStateSaved) return;
     final loaded = await EditorCoreInfo.loadFromFilePath(filePath);
     if (_disposing || !history.isCurrentStateSaved || _saveTask != null) {
@@ -1809,7 +1811,13 @@ class EditorState extends State<Editor> {
         return PopScope(
           canPop: savingState == .saved,
           onPopInvokedWithResult: (didPop, result) {
-            if (!didPop && savingState != .saved) {
+            if (didPop) {
+              if (!_leaving) {
+                unawaited(
+                  FileManager.requestLocalSyncOnExit(coreInfo.filePath),
+                );
+              }
+            } else if (savingState != .saved) {
               unawaited(_leaveAfterSave(result));
             }
           },
@@ -1917,6 +1925,9 @@ class EditorState extends State<Editor> {
     snackBarNeedsToSaveBeforeExiting();
     try {
       await saveToFile();
+      if (savingState.value == .saved) {
+        await FileManager.requestLocalSyncOnExit(coreInfo.filePath);
+      }
       if (mounted && route?.isCurrent == true && savingState.value == .saved) {
         navigator.pop(result);
       }

@@ -282,62 +282,70 @@ class NoteMetadataIndex {
     [now, ..._library(library), noteId],
   );
 
-  int? nextWake(NoteLibrary library) =>
-      _db.select("""
+  int? nextWake(NoteLibrary library, {NoteOutput? output}) =>
+      _db
+              .select(
+                """
     SELECT MIN(MAX(due,COALESCE(lease_until,0))) AS due
-    FROM jobs WHERE account=? AND library=? AND conflict=0
-    """, _library(library)).single['due']
+    FROM jobs WHERE account=? AND library=? AND conflict=0 AND (? IS NULL OR output=?)
+    """,
+                [..._library(library), output?.name, output?.name],
+              )
+              .single['due']
           as int?;
 
-  SyncClaim? claim(NoteLibrary library, int now) => _transaction(() {
-    final row = _db
-        .select(
-          """
+  SyncClaim? claim(NoteLibrary library, int now, {NoteOutput? output}) =>
+      _transaction(() {
+        final row = _db
+            .select(
+              """
       SELECT * FROM jobs WHERE account=? AND library=? AND conflict=0 AND due<=?
+      AND (? IS NULL OR output=?)
       AND (lease_until IS NULL OR lease_until<=?) ORDER BY due,note_id,output LIMIT 1
       """,
-          [..._library(library), now, now],
-        )
-        .singleOrNull;
-    if (row == null) return null;
-    final key = (
-      library: library,
-      noteId: row['note_id'] as String,
-      output: NoteOutput.values.byName(row['output'] as String),
-    );
-    final snapshot =
-        row['active_snapshot'] as String? ?? row['wanted_snapshot'] as String;
-    final version = row['active'] as int? ?? row['wanted'] as int;
-    final operation = row['operation'] as String? ?? _uuid.v4();
-    final lease = _uuid.v4();
-    _db.execute(
-      """
+              [..._library(library), now, output?.name, output?.name, now],
+            )
+            .singleOrNull;
+        if (row == null) return null;
+        final key = (
+          library: library,
+          noteId: row['note_id'] as String,
+          output: NoteOutput.values.byName(row['output'] as String),
+        );
+        final snapshot =
+            row['active_snapshot'] as String? ??
+            row['wanted_snapshot'] as String;
+        final version = row['active'] as int? ?? row['wanted'] as int;
+        final operation = row['operation'] as String? ?? _uuid.v4();
+        final lease = _uuid.v4();
+        _db.execute(
+          """
       UPDATE jobs SET active=?,active_snapshot=?,operation=?,lease=?,lease_until=?
       WHERE $_jobKey
       """,
-      [
-        version,
-        snapshot,
-        operation,
-        lease,
-        now + leaseTime.inMilliseconds,
-        ..._key(key),
-      ],
-    );
-    return SyncClaim(
-      key,
-      version: version,
-      snapshot: NoteSnapshot.fromJson(
-        jsonDecode(snapshot) as Map<String, dynamic>,
-      ),
-      operationId: operation,
-      lease: lease,
-      attempts: row['attempts'] as int,
-      checkpoint: jsonDecode(
-        row['checkpoint'] as String? ?? '{}',
-      ) as Map<String, dynamic>,
-    );
-  });
+          [
+            version,
+            snapshot,
+            operation,
+            lease,
+            now + leaseTime.inMilliseconds,
+            ..._key(key),
+          ],
+        );
+        return SyncClaim(
+          key,
+          version: version,
+          snapshot: NoteSnapshot.fromJson(
+            jsonDecode(snapshot) as Map<String, dynamic>,
+          ),
+          operationId: operation,
+          lease: lease,
+          attempts: row['attempts'] as int,
+          checkpoint: jsonDecode(
+            row['checkpoint'] as String? ?? '{}',
+          ) as Map<String, dynamic>,
+        );
+      });
 
   bool checkpoint(SyncClaim claim, Map<String, dynamic> fields, int now) {
     _db.execute(

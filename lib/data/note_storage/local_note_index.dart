@@ -4,6 +4,7 @@ import 'dart:isolate';
 import 'package:path/path.dart' as p;
 import 'package:saber/data/note_storage/note_file_group_store.dart';
 import 'package:saber/data/note_storage/note_metadata_index.dart';
+import 'package:saber/data/note_storage/note_sync_coordinator.dart';
 
 /// Local records are deliberately isolated from authenticated Drive libraries.
 /// Phase 2 does not transfer ownership of an existing notebook to an account.
@@ -28,15 +29,21 @@ Future<T> runNoteIndex<T>(
   });
 }
 
-Future<void> recordLocalSnapshot(File database, NoteSnapshot snapshot) =>
-    runNoteIndex(database, (index) {
-      index.record(
-        localOnlyLibrary,
-        snapshot,
-        now: DateTime.now().millisecondsSinceEpoch,
-        enqueueSource: true,
-      );
-    });
+Future<void> recordLocalSnapshot(
+  File database,
+  NoteSnapshot snapshot, {
+  bool urgent = false,
+}) => runNoteIndex(database, (index) {
+  final now = DateTime.now().millisecondsSinceEpoch;
+  final id = index.record(
+    localOnlyLibrary,
+    snapshot,
+    now: now,
+    enqueueSource: true,
+    delay: sourceDelay(snapshot),
+  );
+  if (urgent) index.requestNow(localOnlyLibrary, id, now);
+});
 
 Future<void> rebuildLocalIndex(
   NoteFileGroupStore store,

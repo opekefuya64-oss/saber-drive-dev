@@ -395,6 +395,7 @@ class DriveApi {
     required String name,
     required String operationId,
     required int size,
+    String role = 'sample',
     DriveFile? previous,
   }) async {
     const operation = 'Open resumable upload';
@@ -413,10 +414,7 @@ class DriveApi {
           'name': name,
           'parents': [_id(parent)],
         },
-        'appProperties': {
-          'saberPhase1': 'sample',
-          'saberOperation': operationId,
-        },
+        'appProperties': {'saberPhase1': role, 'saberOperation': operationId},
       },
       headers: {
         'X-Upload-Content-Type': 'application/octet-stream',
