@@ -123,6 +123,7 @@ Future<void> appRunner(List<String> args) async {
 
   HttpOverrides.global = NcHttpOverrides();
   runApp(SentryWidget(child: TranslationProvider(child: const App())));
+  unawaited(FileManager.reconcileLocalIndex());
   startSyncAfterLoaded();
   setupBackgroundSync();
 }

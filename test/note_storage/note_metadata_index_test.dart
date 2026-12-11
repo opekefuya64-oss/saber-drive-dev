@@ -1,0 +1,147 @@
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:saber/data/note_storage/local_note_index.dart';
+import 'package:saber/data/note_storage/note_file_group_store.dart';
+import 'package:saber/data/note_storage/note_metadata_index.dart';
+
+const library = (account: 'test-account', library: 'study');
+const other = (account: 'another-account', library: 'study');
+const remote = (id: 'test-file-id', version: '2', revision: 'r2');
+
+void main() {
+  late Directory directory;
+  late File database;
+  late NoteMetadataIndex index;
+
+  NoteSnapshot snapshot(int version, {String path = '/course'}) => NoteSnapshot(
+    noteId: 'test-store-id',
+    path: path,
+    version: version,
+    committedAt: version * 1000,
+    members: [(digest: version.toString().padLeft(64, '0'), length: 1)],
+  );
+
+  setUp(() async {
+    directory = await Directory.systemTemp.createTemp('saber-note-index-');
+    database = File('${directory.path}/notes.sqlite');
+    index = NoteMetadataIndex(database);
+  });
+
+  tearDown(() async {
+    index.close();
+    await directory.delete(recursive: true);
+  });
+
+  test(
+    'register legacy without promoting it, then reconcile rename by stable id',
+    () {
+      final id = index.registerPath(library, '/course', 100);
+      expect(index.readNote(library, id)?['local_version'], 0);
+      expect(index.record(library, snapshot(1), now: 101), id);
+      expect(
+        index.record(library, snapshot(1, path: '/renamed'), now: 102),
+        id,
+      );
+      expect(index.readNote(library, id)?['path'], '/renamed');
+      expect(index.readNote(library, id)?['pdf_version'], 0);
+      expect(index.claim(library, 100000), isNull);
+    },
+  );
+
+  test('outbox survives reopening and debounces to a ceiling', () {
+    final id = index.record(library, snapshot(1), now: 0, enqueueSource: true);
+    for (var i = 1; i < 9; i++) {
+      index.record(
+        library,
+        snapshot(i + 1),
+        now: i * 3500,
+        enqueueSource: true,
+      );
+    }
+    index.close();
+    index = NoteMetadataIndex(database);
+    expect(index.nextWake(library), 30000);
+    expect(index.claim(library, 29999), isNull);
+    final claim = index.claim(library, 30000)!;
+    expect(claim.key.noteId, id);
+    expect(claim.version, 9);
+  });
+
+  test('expired worker lease continues the same uncertain operation', () {
+    final id = index.record(library, snapshot(1), now: 0, enqueueSource: true);
+    final first = index.claim(library, 6000)!;
+    final worker = NoteMetadataIndex(database);
+    addTearDown(worker.close);
+    expect(worker.claim(library, 6000), isNull);
+    expect(
+      index.checkpoint(first, {'session': 'durable-test-session'}, 6100),
+      isTrue,
+    );
+    final now = 6100 + NoteMetadataIndex.leaseTime.inMilliseconds;
+    final recovered = worker.claim(library, now)!;
+    expect(recovered.operationId, first.operationId);
+    expect(recovered.checkpoint['session'], 'durable-test-session');
+    expect(index.finish(first, remote, now), isFalse);
+    expect(index.readNote(library, id)?['source_version'], 0);
+    expect(worker.finish(recovered, remote, now + 1), isTrue);
+    expect(index.readNote(library, id)?['source_version'], 1);
+  });
+
+  test('an old completion cannot acknowledge work edited during upload', () {
+    final id = index.record(library, snapshot(1), now: 0, enqueueSource: true);
+    final first = index.claim(library, 6000)!;
+    index.record(library, snapshot(2), now: 7000, enqueueSource: true);
+    expect(index.finish(first, remote, 8000), isTrue);
+    expect(index.readNote(library, id)?['source_version'], 1);
+    expect(index.readNote(library, id)?['local_version'], 2);
+    expect(index.claim(library, 13000)?.version, 2);
+  });
+
+  test('account data is partitioned and retry backoff survives restart', () {
+    index.record(library, snapshot(1), now: 0, enqueueSource: true);
+    final first = index.claim(library, 6000)!;
+    expect(index.claim(other, 6000), isNull);
+    expect(index.fail(first, 6000), isTrue);
+    index.close();
+    index = NoteMetadataIndex(database);
+    expect(index.claim(library, 7999), isNull);
+    final next = index.claim(library, 8000)!;
+    expect(next.operationId, first.operationId);
+    expect(index.fail(next, 8001, conflict: true), isTrue);
+    expect(index.nextWake(library), isNull);
+  });
+
+  test(
+    'repair an interrupted index commit from the published filesystem head',
+    () async {
+      final store = NoteFileGroupStore(directory);
+      final published = await store.commit('/course', [
+        (file: null, bytes: [8]),
+      ], expected: null);
+      // Reopen independently, as if the app ended before indexing the file commit.
+      await rebuildLocalIndex(NoteFileGroupStore(directory), ['/course']);
+      final rebuilt = NoteMetadataIndex(noteIndexFile(store));
+      addTearDown(rebuilt.close);
+      final id = rebuilt.registerPath(localOnlyLibrary, '/course', 0);
+      expect(
+        rebuilt.readNote(localOnlyLibrary, id)?['local_version'],
+        published.version,
+      );
+      expect(
+        rebuilt.claim(other, DateTime.now().millisecondsSinceEpoch + 20000),
+        isNull,
+      );
+      expect(
+        rebuilt
+            .claim(
+              localOnlyLibrary,
+              DateTime.now().millisecondsSinceEpoch + 20000,
+            )
+            ?.snapshot
+            .digest,
+        published.digest,
+      );
+    },
+  );
+}

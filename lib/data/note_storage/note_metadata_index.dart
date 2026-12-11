@@ -1,0 +1,436 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+
+import 'package:saber/data/note_storage/note_file_group_store.dart';
+import 'package:sqlite3/sqlite3.dart';
+import 'package:uuid/uuid.dart';
+
+typedef NoteLibrary = ({String account, String library});
+
+enum NoteOutput { source, pdf }
+
+typedef SyncKey = ({NoteLibrary library, String noteId, NoteOutput output});
+
+class SyncClaim {
+  SyncClaim(
+    this.key, {
+    required this.version,
+    required this.snapshot,
+    required this.operationId,
+    required this.lease,
+    required this.attempts,
+    required this.checkpoint,
+  });
+
+  final SyncKey key;
+  final int version;
+  final NoteSnapshot snapshot;
+  final String operationId;
+  final String lease;
+  final int attempts;
+  final Map<String, dynamic> checkpoint;
+}
+
+typedef RemoteNoteVersion = ({String id, String version, String? revision});
+
+/// One connection per worker. Write transactions arbitrate across processes
+/// and isolates. Network work takes place outside transactions.
+class NoteMetadataIndex {
+  NoteMetadataIndex(File file) : _db = sqlite3.open(file.path) {
+    try {
+      _db.execute('PRAGMA busy_timeout = 1500');
+      _db.execute('PRAGMA foreign_keys = ON');
+      _db.execute('PRAGMA journal_mode = WAL');
+      _db.execute('PRAGMA synchronous = FULL');
+      _migrate();
+    } catch (_) {
+      _db.close();
+      rethrow;
+    }
+  }
+
+  static const _uuid = Uuid();
+  static const debounce = Duration(seconds: 6);
+  static const maxDebounce = Duration(seconds: 30);
+  static const leaseTime = Duration(minutes: 2);
+  final Database _db;
+
+  void close() => _db.close();
+
+  T _transaction<T>(T Function() action) {
+    _db.execute('BEGIN IMMEDIATE');
+    try {
+      final result = action();
+      _db.execute('COMMIT');
+      return result;
+    } catch (_) {
+      _db.execute('ROLLBACK');
+      rethrow;
+    }
+  }
+
+  void _migrate() => _transaction(() {
+    switch (_db.select('PRAGMA user_version').single.values.single as int) {
+      case 0:
+        _db.execute("""
+          CREATE TABLE notes(
+            account TEXT NOT NULL, library TEXT NOT NULL, id TEXT NOT NULL,
+            path TEXT NOT NULL, store_id TEXT,
+            local_version INTEGER NOT NULL DEFAULT 0,
+            source_version INTEGER NOT NULL DEFAULT 0,
+            pdf_version INTEGER NOT NULL DEFAULT 0,
+            digest TEXT, snapshot TEXT,
+            accessed_at INTEGER NOT NULL, modified_at INTEGER, synced_at INTEGER,
+            PRIMARY KEY(account,library,id),
+            UNIQUE(account,library,path), UNIQUE(account,library,store_id)
+          );
+          CREATE TABLE receipts(
+            account TEXT NOT NULL, library TEXT NOT NULL,
+            note_id TEXT NOT NULL, version INTEGER NOT NULL,
+            digest TEXT NOT NULL, committed_at INTEGER NOT NULL,
+            PRIMARY KEY(account,library,note_id,version),
+            FOREIGN KEY(account,library,note_id) REFERENCES notes(account,library,id)
+          );
+          CREATE TABLE jobs(
+            account TEXT NOT NULL, library TEXT NOT NULL, note_id TEXT NOT NULL,
+            output TEXT NOT NULL CHECK(output IN ('source','pdf')),
+            wanted INTEGER NOT NULL, wanted_snapshot TEXT NOT NULL,
+            first_requested INTEGER NOT NULL, due INTEGER NOT NULL,
+            active INTEGER, active_snapshot TEXT, operation TEXT,
+            lease TEXT, lease_until INTEGER, attempts INTEGER NOT NULL DEFAULT 0,
+            checkpoint TEXT, conflict INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY(account,library,note_id,output),
+            FOREIGN KEY(account,library,note_id) REFERENCES notes(account,library,id)
+          );
+          CREATE INDEX jobs_ready ON jobs(account,library,conflict,due);
+          CREATE TABLE remote_files(
+            account TEXT NOT NULL, library TEXT NOT NULL, note_id TEXT NOT NULL,
+            output TEXT NOT NULL, file_id TEXT NOT NULL, version TEXT NOT NULL, revision TEXT,
+            PRIMARY KEY(account,library,note_id,output),
+            FOREIGN KEY(account,library,note_id) REFERENCES notes(account,library,id)
+          );
+          PRAGMA user_version = 1;
+        """);
+      case 1:
+        return;
+      default:
+        throw StateError('Unsupported note index schema version');
+    }
+  });
+
+  static List<Object?> _library(NoteLibrary library) => [
+    library.account,
+    library.library,
+  ];
+
+  static List<Object?> _key(SyncKey key) => [
+    ..._library(key.library),
+    key.noteId,
+    key.output.name,
+  ];
+
+  static const _jobKey = 'account=? AND library=? AND note_id=? AND output=?';
+
+  String registerPath(NoteLibrary library, String path, int now) =>
+      _transaction(() => _registerPath(library, path, now));
+
+  String _registerPath(NoteLibrary library, String path, int now) {
+    final key = _library(library);
+    _db.execute(
+      """
+      INSERT INTO notes(account,library,id,path,accessed_at) VALUES(?,?,?,?,?)
+      ON CONFLICT(account,library,path) DO NOTHING
+      """,
+      [...key, _uuid.v4(), path, now],
+    );
+    return _db.select(
+          'SELECT id FROM notes WHERE account=? AND library=? AND path=?',
+          [...key, path],
+        ).single['id']
+        as String;
+  }
+
+  Row? readNote(NoteLibrary library, String id) => _db.select(
+    'SELECT * FROM notes WHERE account=? AND library=? AND id=?',
+    [..._library(library), id],
+  ).singleOrNull;
+
+  int? versionForStore(NoteLibrary library, String storeId) =>
+      _db.select(
+            'SELECT local_version FROM notes WHERE account=? AND library=? AND store_id=?',
+            [..._library(library), storeId],
+          ).singleOrNull?['local_version']
+          as int?;
+
+  /// The caller supplies a published snapshot. Updating the index and the
+  /// outbox together makes an interrupted metadata commit replayable.
+  String record(
+    NoteLibrary library,
+    NoteSnapshot snapshot, {
+    required int now,
+    bool enqueueSource = false,
+    Duration delay = debounce,
+  }) => _transaction(() {
+    final libraryKey = _library(library);
+    final byStore = _db.select(
+      'SELECT * FROM notes WHERE account=? AND library=? AND store_id=?',
+      [...libraryKey, snapshot.noteId],
+    ).singleOrNull;
+    final id =
+        byStore?['id'] as String? ?? _registerPath(library, snapshot.path, now);
+    final current = byStore ?? readNote(library, id)!;
+    final previous = current['local_version'] as int;
+    if (previous > snapshot.version) return id;
+    if (previous == snapshot.version && current['digest'] != snapshot.digest) {
+      throw StateError('Two different snapshots claim the same version');
+    }
+    final encoded = jsonEncode(snapshot.toJson());
+    _db.execute(
+      """
+      UPDATE notes SET path=?,store_id=?,local_version=?,digest=?,snapshot=?,
+        accessed_at=?,modified_at=? WHERE account=? AND library=? AND id=?
+      """,
+      [
+        snapshot.path,
+        snapshot.noteId,
+        snapshot.version,
+        snapshot.digest,
+        encoded,
+        now,
+        snapshot.committedAt,
+        ...libraryKey,
+        id,
+      ],
+    );
+    _db.execute(
+      """
+      INSERT OR IGNORE INTO receipts(account,library,note_id,version,digest,committed_at)
+      VALUES(?,?,?,?,?,?)
+      """,
+      [
+        ...libraryKey,
+        id,
+        snapshot.version,
+        snapshot.digest,
+        snapshot.committedAt,
+      ],
+    );
+    if (enqueueSource &&
+        (current['source_version'] as int) < snapshot.version) {
+      _enqueue(
+        (library: library, noteId: id, output: .source),
+        snapshot,
+        encoded,
+        now,
+        delay,
+      );
+    }
+    return id;
+  });
+
+  void enqueuePdf(
+    NoteLibrary library,
+    String id,
+    NoteSnapshot snapshot,
+    int now,
+  ) => _transaction(
+    () => _enqueue(
+      (library: library, noteId: id, output: .pdf),
+      snapshot,
+      jsonEncode(snapshot.toJson()),
+      now,
+      debounce,
+    ),
+  );
+
+  void _enqueue(
+    SyncKey key,
+    NoteSnapshot snapshot,
+    String encoded,
+    int now,
+    Duration delay,
+  ) {
+    _db.execute(
+      """
+      INSERT INTO jobs(account,library,note_id,output,wanted,wanted_snapshot,first_requested,due)
+      VALUES(?,?,?,?,?,?,?,?)
+      ON CONFLICT(account,library,note_id,output) DO UPDATE SET
+        wanted=excluded.wanted,wanted_snapshot=excluded.wanted_snapshot,
+        first_requested=CASE WHEN jobs.active=jobs.wanted
+          THEN excluded.first_requested ELSE jobs.first_requested END,
+        due=CASE WHEN jobs.active IS NOT NULL THEN jobs.due
+          ELSE MIN(excluded.due,jobs.first_requested+?) END
+      WHERE excluded.wanted>jobs.wanted
+      """,
+      [
+        ..._key(key),
+        snapshot.version,
+        encoded,
+        now,
+        now + min(delay.inMilliseconds, maxDebounce.inMilliseconds),
+        maxDebounce.inMilliseconds,
+      ],
+    );
+  }
+
+  void requestNow(NoteLibrary library, String noteId, int now) => _db.execute(
+    """
+    UPDATE jobs SET due=MIN(due,?)
+    WHERE account=? AND library=? AND note_id=? AND attempts=0
+    """,
+    [now, ..._library(library), noteId],
+  );
+
+  int? nextWake(NoteLibrary library) =>
+      _db.select("""
+    SELECT MIN(MAX(due,COALESCE(lease_until,0))) AS due
+    FROM jobs WHERE account=? AND library=? AND conflict=0
+    """, _library(library)).single['due']
+          as int?;
+
+  SyncClaim? claim(NoteLibrary library, int now) => _transaction(() {
+    final row = _db
+        .select(
+          """
+      SELECT * FROM jobs WHERE account=? AND library=? AND conflict=0 AND due<=?
+      AND (lease_until IS NULL OR lease_until<=?) ORDER BY due,note_id,output LIMIT 1
+      """,
+          [..._library(library), now, now],
+        )
+        .singleOrNull;
+    if (row == null) return null;
+    final key = (
+      library: library,
+      noteId: row['note_id'] as String,
+      output: NoteOutput.values.byName(row['output'] as String),
+    );
+    final snapshot =
+        row['active_snapshot'] as String? ?? row['wanted_snapshot'] as String;
+    final version = row['active'] as int? ?? row['wanted'] as int;
+    final operation = row['operation'] as String? ?? _uuid.v4();
+    final lease = _uuid.v4();
+    _db.execute(
+      """
+      UPDATE jobs SET active=?,active_snapshot=?,operation=?,lease=?,lease_until=?
+      WHERE $_jobKey
+      """,
+      [
+        version,
+        snapshot,
+        operation,
+        lease,
+        now + leaseTime.inMilliseconds,
+        ..._key(key),
+      ],
+    );
+    return SyncClaim(
+      key,
+      version: version,
+      snapshot: NoteSnapshot.fromJson(
+        jsonDecode(snapshot) as Map<String, dynamic>,
+      ),
+      operationId: operation,
+      lease: lease,
+      attempts: row['attempts'] as int,
+      checkpoint: jsonDecode(
+        row['checkpoint'] as String? ?? '{}',
+      ) as Map<String, dynamic>,
+    );
+  });
+
+  bool checkpoint(SyncClaim claim, Map<String, dynamic> fields, int now) {
+    _db.execute(
+      """
+      UPDATE jobs SET checkpoint=?,lease_until=?
+      WHERE $_jobKey AND lease=? AND active=? AND lease_until>?
+      """,
+      [
+        jsonEncode(fields),
+        now + leaseTime.inMilliseconds,
+        ..._key(claim.key),
+        claim.lease,
+        claim.version,
+        now,
+      ],
+    );
+    return _db.updatedRows == 1;
+  }
+
+  RemoteNoteVersion? remote(SyncKey key) {
+    final row = _db
+        .select('SELECT * FROM remote_files WHERE $_jobKey', _key(key))
+        .singleOrNull;
+    return row == null
+        ? null
+        : (
+            id: row['file_id'] as String,
+            version: row['version'] as String,
+            revision: row['revision'] as String?,
+          );
+  }
+
+  bool finish(SyncClaim claim, RemoteNoteVersion remote, int now) =>
+      _transaction(() {
+        final current = _leased(claim, now);
+        if (current == null) return false;
+        final key = claim.key;
+        final column = key.output == .source ? 'source_version' : 'pdf_version';
+        _db.execute(
+          """
+      UPDATE notes SET $column=MAX($column,?),synced_at=?
+      WHERE account=? AND library=? AND id=?
+      """,
+          [claim.version, now, ..._library(key.library), key.noteId],
+        );
+        _db.execute(
+          """
+      INSERT INTO remote_files(account,library,note_id,output,file_id,version,revision)
+      VALUES(?,?,?,?,?,?,?) ON CONFLICT(account,library,note_id,output) DO UPDATE SET
+        file_id=excluded.file_id,version=excluded.version,revision=excluded.revision
+      """,
+          [..._key(key), remote.id, remote.version, remote.revision],
+        );
+        if ((current['wanted'] as int) <= claim.version) {
+          _db.execute('DELETE FROM jobs WHERE $_jobKey', _key(key));
+        } else {
+          _db.execute(
+            """
+        UPDATE jobs SET active=NULL,active_snapshot=NULL,operation=NULL,lease=NULL,
+          lease_until=NULL,checkpoint=NULL,attempts=0,
+          due=MAX(?,MIN(first_requested+?,first_requested+?)) WHERE $_jobKey
+        """,
+            [
+              now,
+              debounce.inMilliseconds,
+              maxDebounce.inMilliseconds,
+              ..._key(key),
+            ],
+          );
+        }
+        return true;
+      });
+
+  bool fail(SyncClaim claim, int now, {bool conflict = false}) =>
+      _transaction(() {
+        if (_leased(claim, now) == null) return false;
+        final wait = min(6 * 60 * 60, 2 << min(claim.attempts, 14));
+        _db.execute(
+          """
+      UPDATE jobs SET lease=NULL,lease_until=NULL,attempts=attempts+1,due=?,conflict=?
+      WHERE $_jobKey
+      """,
+          [now + wait * 1000, conflict ? 1 : 0, ..._key(claim.key)],
+        );
+        return true;
+      });
+
+  Row? _leased(SyncClaim claim, int now) => _db
+      .select(
+        """
+    SELECT * FROM jobs WHERE $_jobKey AND lease=? AND active=? AND lease_until>?
+    """,
+        [..._key(claim.key), claim.lease, claim.version, now],
+      )
+      .singleOrNull;
+}

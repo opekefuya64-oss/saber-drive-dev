@@ -14,6 +14,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:saber/components/home/sort_button.dart';
 import 'package:saber/data/nextcloud/saber_syncer.dart';
+import 'package:saber/data/note_storage/local_note_index.dart';
 import 'package:saber/data/note_storage/note_file_group_store.dart';
 import 'package:saber/data/prefs.dart';
 import 'package:saber/i18n/strings.g.dart';
@@ -261,10 +262,32 @@ class FileManager {
       members,
       expected: previous,
     );
+    await _recordLocalSnapshot(committed);
     await _saveFileAsRecentlyAccessed(filePath);
     broadcastFileWrite(.write, filePath);
     if (previous?.version != committed.version) noteCommitStream.add(committed);
     return committed;
+  }
+
+  static Future<void> _recordLocalSnapshot(NoteSnapshot snapshot) async {
+    try {
+      await recordLocalSnapshot(noteIndexFile(noteGroups), snapshot);
+    } on Exception catch (error, stack) {
+      log.severe('Unable to index a committed note group', error, stack);
+    }
+  }
+
+  static Future<void> reconcileLocalIndex() async {
+    if (!useLocalNoteGroups) return;
+    final store = noteGroups;
+    try {
+      final paths = await getAllFiles();
+      if (documentsDirectory == store.root.path) {
+        await rebuildLocalIndex(store, paths);
+      }
+    } on Exception catch (error, stack) {
+      log.severe('Unable to reconcile local note metadata', error, stack);
+    }
   }
 
   /// Writes [toWrite] to [filePath].
@@ -445,6 +468,10 @@ class FileManager {
           toPath.substring(0, toPath.length - Editor.extension.length),
         );
     if (managed) {
+      final snapshot = await noteGroups.open(
+        toPath.substring(0, toPath.length - Editor.extension.length),
+      );
+      if (snapshot != null) await _recordLocalSnapshot(snapshot);
       final fromPreview = getFile('$fromPath.p');
       if (fromPreview.existsSync()) {
         await fromPreview.rename(getFile('$toPath.p').path);
