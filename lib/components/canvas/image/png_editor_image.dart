@@ -35,9 +35,9 @@ class PngEditorImage extends EditorImage {
     File? imageFile;
     if (assetIndex != null) {
       if (inlineAssets == null) {
-        imageFile = FileManager.getFile(
-          '$sbnPath${Editor.extension}.$assetIndex',
-        );
+        imageFile =
+            assetCache.immutableAsset(assetIndex) ??
+            FileManager.getFile('$sbnPath${Editor.extension}.$assetIndex');
         bytes = assetCache.get(imageFile);
       } else {
         bytes = inlineAssets[assetIndex];

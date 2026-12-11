@@ -58,9 +58,9 @@ class PdfEditorImage extends EditorImage {
     File? pdfFile;
     if (assetIndex != null) {
       if (inlineAssets == null) {
-        pdfFile = FileManager.getFile(
-          '$sbnPath${Editor.extension}.$assetIndex',
-        );
+        pdfFile =
+            assetCache.immutableAsset(assetIndex) ??
+            FileManager.getFile('$sbnPath${Editor.extension}.$assetIndex');
         pdfBytes = assetCache.get(pdfFile);
       } else {
         pdfBytes = inlineAssets[assetIndex];

@@ -54,9 +54,9 @@ class SvgEditorImage extends EditorImage {
     File? svgFile;
     if (assetIndex != null) {
       if (inlineAssets == null) {
-        svgFile = FileManager.getFile(
-          '$sbnPath${Editor.extension}.$assetIndex',
-        );
+        svgFile =
+            assetCache.immutableAsset(assetIndex) ??
+            FileManager.getFile('$sbnPath${Editor.extension}.$assetIndex');
         svgString = assetCache.get(svgFile);
       } else {
         svgString = utf8.decode(inlineAssets[assetIndex]);

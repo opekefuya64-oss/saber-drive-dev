@@ -14,6 +14,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:saber/components/home/sort_button.dart';
 import 'package:saber/data/nextcloud/saber_syncer.dart';
+import 'package:saber/data/note_storage/note_file_group_store.dart';
 import 'package:saber/data/prefs.dart';
 import 'package:saber/i18n/strings.g.dart';
 import 'package:saber/pages/editor/editor.dart';
@@ -34,6 +35,13 @@ class FileManager {
   static late String documentsDirectory;
 
   static final fileWriteStream = StreamController<FileOperation>.broadcast();
+  static final noteCommitStream = StreamController<NoteSnapshot>.broadcast();
+
+  static NoteFileGroupStore get noteGroups =>
+      NoteFileGroupStore(getRootDirectory());
+
+  static bool get useLocalNoteGroups =>
+      !shouldUseRawFilePath && !stows.loggedIn;
 
   // TODO(adil192): Implement or remove this
   static String _sanitisePath(String path) => File(path).path;
@@ -73,7 +81,15 @@ class FileManager {
     FileManager.documentsDirectory =
         documentsDirectory ?? await getDocumentsDirectory();
 
-    if (shouldWatchRootDirectory) unawaited(watchRootDirectory());
+    if (shouldWatchRootDirectory) {
+      try {
+        await noteGroups.recoverAll();
+        await noteGroups.removeAbandonedStaging();
+      } on Exception catch (error, stack) {
+        log.severe('Unable to recover a local note group', error, stack);
+      }
+      unawaited(watchRootDirectory());
+    }
   }
 
   static Future<String> getDocumentsDirectory() async =>
@@ -168,6 +184,7 @@ class FileManager {
           // The path may or may not be relative,
           // so remove the root directory path to make sure it's relative.
           .replaceFirst(documentsDirectory, '');
+      if (_isNoteStorePath(path)) return;
       broadcastFileWrite(type, path);
     });
   }
@@ -227,6 +244,28 @@ class FileManager {
   }
 
   static Directory getRootDirectory() => Directory(documentsDirectory);
+
+  static bool _isNoteStorePath(String path) =>
+      path == '/${NoteFileGroupStore.storageName}' ||
+      path.startsWith('/${NoteFileGroupStore.storageName}/');
+
+  static Future<NoteSnapshot> commitLocalNote(
+    String path,
+    List<NotePart> members, {
+    required NoteSnapshot? previous,
+  }) async {
+    final filePath = path + Editor.extension;
+    log.fine('Writing to $filePath');
+    final committed = await noteGroups.commit(
+      path,
+      members,
+      expected: previous,
+    );
+    await _saveFileAsRecentlyAccessed(filePath);
+    broadcastFileWrite(.write, filePath);
+    if (previous?.version != committed.version) noteCommitStream.add(committed);
+    return committed;
+  }
 
   /// Writes [toWrite] to [filePath].
   ///
@@ -395,7 +434,22 @@ class FileManager {
     final fromFile = getFile(fromPath);
     final toFile = getFile(toPath);
     await _createFileDirectory(toPath);
-    if (fromFile.existsSync()) {
+    final managed =
+        useLocalNoteGroups &&
+        alsoMoveAssets &&
+        !replaceExistingFile &&
+        fromPath.endsWith(Editor.extension) &&
+        toPath.endsWith(Editor.extension) &&
+        await noteGroups.move(
+          fromPath.substring(0, fromPath.length - Editor.extension.length),
+          toPath.substring(0, toPath.length - Editor.extension.length),
+        );
+    if (managed) {
+      final fromPreview = getFile('$fromPath.p');
+      if (fromPreview.existsSync()) {
+        await fromPreview.rename(getFile('$toPath.p').path);
+      }
+    } else if (fromFile.existsSync()) {
       await fromFile.rename(toFile.path);
     } else {
       log.warning('Tried to move non-existent file from $fromPath to $toPath');
@@ -408,7 +462,7 @@ class FileManager {
     broadcastFileWrite(FileOperationType.delete, fromPath);
     broadcastFileWrite(FileOperationType.write, toPath);
 
-    if (alsoMoveAssets && !assetFileRegex.hasMatch(fromPath)) {
+    if (!managed && alsoMoveAssets && !assetFileRegex.hasMatch(fromPath)) {
       final assets = <String>[];
       for (int assetNumber = 0; true; assetNumber++) {
         final assetFile = getFile('$fromPath.$assetNumber');
@@ -579,6 +633,7 @@ class FileManager {
         .list()
         .map((FileSystemEntity entity) {
           final filePath = entity.path.substring(documentsDirectory.length);
+          if (_isNoteStorePath(filePath.replaceAll(r'\', '/'))) return null;
 
           // directories don't need any further processing
           if (entity is Directory) return filePath;

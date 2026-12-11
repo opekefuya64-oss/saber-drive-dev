@@ -15,6 +15,7 @@ import 'package:saber/components/canvas/image/editor_image.dart';
 import 'package:saber/data/editor/page.dart';
 import 'package:saber/data/file_manager/file_manager.dart';
 import 'package:saber/data/flavor_config.dart';
+import 'package:saber/data/note_storage/note_file_group_store.dart';
 import 'package:saber/data/prefs.dart';
 import 'package:saber/data/tools/stroke_properties.dart';
 import 'package:saber/pages/editor/editor.dart';
@@ -60,6 +61,7 @@ class EditorCoreInfo {
   bool get readOnly => readOnlyReason != null;
 
   String filePath;
+  NoteSnapshot? committedSnapshot;
 
   /// The file name without its parent directories.
   String get fileName => p.basename(filePath);
@@ -126,6 +128,7 @@ class EditorCoreInfo {
     Map<String, dynamic> json, {
     required String filePath,
     required bool onlyFirstPage,
+    List<String> immutableAssets = const [],
   }) {
     ReadOnlyReason? readOnlyReason;
     final fileVersion = json['v'] as int? ?? 0;
@@ -170,7 +173,7 @@ class EditorCoreInfo {
         );
     }
 
-    final assetCache = AssetCache();
+    final assetCache = AssetCache(immutableAssets: immutableAssets);
 
     return EditorCoreInfo._(
         filePath: filePath,
@@ -352,7 +355,13 @@ class EditorCoreInfo {
     String path, {
     bool onlyFirstPage = false,
   }) async {
-    final bsonBytes = await FileManager.readFile(path + Editor.extension);
+    final groups = FileManager.useLocalNoteGroups && !onlyFirstPage
+        ? FileManager.noteGroups
+        : null;
+    final snapshot = await groups?.open(path, adopt: true);
+    final bsonBytes = snapshot == null
+        ? await FileManager.readFile(path + Editor.extension)
+        : await groups!.member(snapshot, 0).readAsBytes();
 
     final String? jsonString;
     if (bsonBytes != null) {
@@ -368,12 +377,19 @@ class EditorCoreInfo {
       return EditorCoreInfo(filePath: path);
     }
 
-    return loadFromFileContents(
+    final loaded = await loadFromFileContents(
       jsonString: jsonString,
       bsonBytes: bsonBytes,
       path: path,
       onlyFirstPage: onlyFirstPage,
+      immutableAssets: [
+        if (snapshot != null)
+          for (var index = 1; index < snapshot.members.length; index++)
+            groups!.member(snapshot, index).path,
+      ],
     );
+    loaded.committedSnapshot = snapshot;
+    return loaded;
   }
 
   @visibleForTesting
@@ -383,6 +399,7 @@ class EditorCoreInfo {
     required String path,
     required bool onlyFirstPage,
     bool alwaysUseIsolate = false,
+    List<String> immutableAssets = const [],
   }) async {
     EditorCoreInfo coreInfo;
     try {
@@ -391,6 +408,7 @@ class EditorCoreInfo {
         bsonBytes,
         path,
         onlyFirstPage,
+        immutableAssets,
       );
 
       final length = jsonString?.length ?? bsonBytes!.length;
@@ -433,6 +451,7 @@ class EditorCoreInfo {
     Uint8List? bsonBytes,
     String path,
     bool onlyFirstPage,
+    List<String> immutableAssets,
   ) {
     final dynamic json;
     try {
@@ -463,6 +482,7 @@ class EditorCoreInfo {
         json as Map<String, dynamic>,
         filePath: path,
         onlyFirstPage: onlyFirstPage,
+        immutableAssets: immutableAssets,
       );
     }
   }

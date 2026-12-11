@@ -6,6 +6,7 @@ import 'package:logging/logging.dart';
 import 'package:saber/components/canvas/image/editor_image.dart';
 import 'package:saber/components/canvas/image/pdf_document_cache.dart';
 import 'package:saber/data/list_eq.dart';
+import 'package:saber/data/note_storage/note_file_group_store.dart';
 
 /// A cache for assets that are loaded from disk.
 ///
@@ -15,6 +16,12 @@ import 'package:saber/data/list_eq.dart';
 /// There should be one instance of this class per
 /// [EditorCoreInfo] instance.
 class AssetCache {
+  AssetCache({this.immutableAssets = const []});
+
+  final List<String> immutableAssets;
+
+  File? immutableAsset(int index) =>
+      index < immutableAssets.length ? File(immutableAssets[index]) : null;
   final log = Logger('AssetCache');
 
   final pdfDocumentCache = PdfDocumentCache();
@@ -152,6 +159,13 @@ class OrderedAssetCache {
   int get length => _cache.length;
   bool get isEmpty => _cache.isEmpty;
   bool get isNotEmpty => _cache.isNotEmpty;
+
+  NotePart source(int index) => switch (_cache[index]) {
+    final File file => (file: file, bytes: null),
+    final List<int> bytes => (file: null, bytes: bytes),
+    final String text => (file: null, bytes: utf8.encode(text)),
+    _ => throw StateError('Unsupported note attachment'),
+  };
 
   /// Converts the item at position [index]
   /// to bytes and returns them.

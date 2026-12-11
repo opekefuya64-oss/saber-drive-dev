@@ -1,0 +1,531 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:isolate';
+
+import 'package:crypto/crypto.dart';
+import 'package:path/path.dart' as p;
+import 'package:uuid/uuid.dart';
+
+typedef NotePart = ({File? file, List<int>? bytes});
+typedef SnapshotPart = ({String digest, int length});
+
+enum NoteCommitStage { prepared, attachment, body, cleaned, indexed }
+
+class NoteSnapshot {
+  NoteSnapshot({
+    required this.noteId,
+    required this.path,
+    required this.version,
+    required this.committedAt,
+    required List<SnapshotPart> members,
+  }) : members = List.unmodifiable(members);
+
+  factory NoteSnapshot.fromJson(Map<String, dynamic> json) => NoteSnapshot(
+    noteId: json['noteId'] as String,
+    path: json['path'] as String,
+    version: json['version'] as int,
+    committedAt: json['committedAt'] as int,
+    members: (json['members'] as List).map((member) {
+      final part = member as List;
+      final digest = part[0] as String;
+      final length = part[1] as int;
+      if (!_hexDigest.hasMatch(digest) || length < 0) {
+        throw const FormatException('Invalid snapshot member');
+      }
+      return (digest: digest, length: length);
+    }).toList(),
+  );
+
+  final String noteId;
+  final String path;
+  final int version;
+  final int committedAt;
+  final List<SnapshotPart> members;
+
+  String get digest => sha256
+      .convert(utf8.encode(jsonEncode(members.map(_partJson).toList())))
+      .toString();
+
+  static final _hexDigest = RegExp(r'^[a-f0-9]{64}$');
+  static List<Object> _partJson(SnapshotPart part) => [
+    part.digest,
+    part.length,
+  ];
+
+  Map<String, dynamic> toJson() => {
+    'noteId': noteId,
+    'path': path,
+    'version': version,
+    'committedAt': committedAt,
+    'members': members.map(_partJson).toList(),
+  };
+}
+
+/// The journal is the recovery protocol. Canonical .sbn2 files remain readable
+/// by Saber. The head manifest is the single publication point for consumers
+/// that need the whole group, including synchronization.
+class NoteFileGroupStore {
+  NoteFileGroupStore(this.root, {this.afterStage});
+
+  static const storageName = '.saber-local-versions';
+  static const _uuid = Uuid();
+  static final _operations = <String, Future<void>>{};
+  static final _checked = <String, ({SnapshotPart part, DateTime modified})>{};
+
+  final Directory root;
+  final FutureOr<void> Function(NoteCommitStage stage)? afterStage;
+
+  Directory get directory => Directory(p.join(root.path, storageName));
+  Directory get _journalDirectory => Directory(p.join(directory.path, 'notes'));
+  Directory get _blobs => Directory(p.join(directory.path, 'blobs'));
+  Directory get _staging => Directory(p.join(directory.path, 'staging'));
+  static final _liveStaging = <String>{};
+
+  File member(NoteSnapshot snapshot, int index) =>
+      _blob(snapshot.members[index].digest);
+
+  bool isWriting(String path) =>
+      _operations.containsKey(_projection(path, 0).absolute.path);
+
+  Stream<NoteSnapshot> committedHeads() async* {
+    if (!_journalDirectory.existsSync()) return;
+    await for (final entry in _journalDirectory.list(followLinks: false)) {
+      if (entry is! Directory) continue;
+      final snapshot = await _load(File(p.join(entry.path, 'head.json')));
+      if (snapshot == null || !_projection(snapshot.path, 0).existsSync())
+        continue;
+      yield snapshot;
+    }
+  }
+
+  Future<NoteSnapshot?> open(String path, {bool adopt = false}) =>
+      _exclusive(path, () async {
+        await _recover(path);
+        if (!_projection(path, 0).existsSync()) return null;
+        return await _load(_head(path)) ?? (adopt ? await _adopt(path) : null);
+      });
+
+  Future<List<NoteSnapshot>> recoverAll() async {
+    final recovered = <NoteSnapshot>[];
+    if (!_journalDirectory.existsSync()) return recovered;
+    await for (final entry in _journalDirectory.list(followLinks: false)) {
+      if (entry is! Directory) continue;
+      final moveLog = File(p.join(entry.path, 'move.json'));
+      if (moveLog.existsSync()) {
+        final record =
+            jsonDecode(await moveLog.readAsString()) as Map<String, dynamic>;
+        final from = record['from'] as String;
+        final to = NoteSnapshot.fromJson(record['to'] as Map<String, dynamic>);
+        if (p.equals(_slot(from).path, entry.path)) {
+          await _withMoveLock(from, to.path, () => _finishMove(from, to));
+        }
+      }
+      final pending = File(p.join(entry.path, 'pending.json'));
+      final snapshot = await _load(pending);
+      if (snapshot == null || _slot(snapshot.path).path != entry.path) continue;
+      final result = await _exclusive(
+        snapshot.path,
+        () => _recover(snapshot.path),
+      );
+      if (result != null) recovered.add(result);
+    }
+    return recovered;
+  }
+
+  Future<bool> move(String from, String to) => _withMoveLock(
+    from,
+    to,
+    () async {
+      await _recover(from);
+      final previous = await _load(_head(from));
+      if (previous == null) return false;
+      if (_head(to).existsSync() || _projection(to, 0).existsSync()) {
+        throw StateError('A local note already exists at the move destination');
+      }
+      await _verifyProjection(previous);
+      final moved = NoteSnapshot(
+        noteId: previous.noteId,
+        path: to,
+        version: previous.version,
+        committedAt: previous.committedAt,
+        members: previous.members,
+      );
+      await _writeRecord(_moveLog(from), {'from': from, 'to': moved.toJson()});
+      await _finishMove(from, moved);
+      return true;
+    },
+  );
+
+  Future<T> _withMoveLock<T>(
+    String from,
+    String to,
+    Future<T> Function() action,
+  ) {
+    if (from == to) throw ArgumentError('Move requires two distinct paths');
+    final paths = [from, to]..sort();
+    return _exclusive(paths.first, () => _exclusive(paths.last, action));
+  }
+
+  Future<void> _finishMove(String from, NoteSnapshot moved) async {
+    for (var i = 0; i < moved.members.length; i++) {
+      final target = _projection(moved.path, i);
+      if (target.existsSync() && !await _matches(target, moved.members[i])) {
+        throw const FileSystemException('Move destination changed');
+      }
+    }
+    await verify(moved);
+    await _project(moved, obsolete: null);
+    await _writeJson(_head(moved.path), moved);
+    for (var i = moved.members.length - 1; i >= 0; i--) {
+      final source = _projection(from, i);
+      if (await _matches(source, moved.members[i])) await source.delete();
+    }
+    if (_head(from).existsSync()) await _head(from).delete();
+    await _moveLog(from).delete();
+  }
+
+  /// Imports an existing group's current bytes without modifying its files.
+  Future<NoteSnapshot> _adopt(String path) async {
+    final parts = <SnapshotPart>[];
+    for (var index = 0; _projection(path, index).existsSync(); index++) {
+      parts.add(await _stage((file: _projection(path, index), bytes: null)));
+    }
+    if (parts.isEmpty) throw StateError('Existing note disappeared');
+    final snapshot = NoteSnapshot(
+      noteId: _uuid.v4(),
+      path: path,
+      version: 1,
+      committedAt: DateTime.now().millisecondsSinceEpoch,
+      members: parts,
+    );
+    await _record(snapshot);
+    return snapshot;
+  }
+
+  Future<NoteSnapshot> commit(
+    String path,
+    List<NotePart> parts, {
+    required NoteSnapshot? expected,
+  }) => _exclusive(path, () async {
+    if (parts.isEmpty) throw ArgumentError('The note body is required');
+    await _recover(path);
+    final previous = await _load(_head(path));
+    if (previous?.noteId != expected?.noteId ||
+        previous?.version != expected?.version) {
+      throw StateError('The note changed after this editor opened it');
+    }
+    if (previous == null) {
+      if (_projection(path, 0).existsSync()) {
+        throw StateError('An unregistered note already exists at this path');
+      }
+    } else {
+      await _verifyProjection(previous);
+    }
+    final members = [for (final part in parts) await _stage(part)];
+    if (previous != null && _sameGroup(previous.members, members))
+      return previous;
+    final next = NoteSnapshot(
+      noteId: previous?.noteId ?? _uuid.v4(),
+      path: path,
+      version: (previous?.version ?? 0) + 1,
+      committedAt: DateTime.now().millisecondsSinceEpoch,
+      members: members,
+    );
+    await _writeJson(_pending(path), next);
+    await afterStage?.call(.prepared);
+    await _project(next, obsolete: previous);
+    await _record(next);
+    await afterStage?.call(.indexed);
+    await _pending(path).delete();
+    return next;
+  });
+
+  Future<NoteSnapshot?> _recover(String path) async {
+    final log = _pending(path);
+    final pending = await _load(log);
+    if (pending == null) return null;
+    if (pending.path != path)
+      throw const FormatException('Note journal path mismatch');
+    final previous = await _load(_head(path));
+    if (previous != null && previous.version >= pending.version) {
+      if (previous.version != pending.version ||
+          previous.digest != pending.digest) {
+        throw StateError('Conflicting note recovery journal');
+      }
+      await verify(previous);
+      await _verifyProjection(previous);
+      await log.delete();
+      return previous;
+    }
+
+    try {
+      await verify(pending);
+    } on FileSystemException {
+      if (previous == null) rethrow;
+      await verify(previous);
+      await _project(previous, obsolete: pending);
+      await log.delete();
+      return previous;
+    }
+
+    await _project(pending, obsolete: previous);
+    await _record(pending);
+    await log.delete();
+    return pending;
+  }
+
+  Future<void> verify(NoteSnapshot snapshot) async {
+    if (snapshot.members.isEmpty) {
+      throw const FileSystemException('Snapshot is missing its body');
+    }
+    for (final part in snapshot.members) {
+      if (!await _matches(_blob(part.digest), part, force: true)) {
+        throw const FileSystemException('Snapshot member failed verification');
+      }
+    }
+  }
+
+  Future<void> _verifyProjection(NoteSnapshot snapshot) async {
+    for (var i = 0; i < snapshot.members.length; i++) {
+      if (!await _matches(_projection(snapshot.path, i), snapshot.members[i])) {
+        throw const FileSystemException(
+          'The local note was modified outside the editor',
+        );
+      }
+    }
+  }
+
+  Future<void> _project(
+    NoteSnapshot snapshot, {
+    required NoteSnapshot? obsolete,
+  }) async {
+    for (final index in [
+      for (var i = 1; i < snapshot.members.length; i++) i,
+      0,
+    ]) {
+      final target = _projection(snapshot.path, index);
+      final part = snapshot.members[index];
+      if (!await _matches(target, part)) {
+        await _publishFile(_blob(part.digest), target);
+      }
+      await afterStage?.call(index == 0 ? .body : .attachment);
+    }
+    // Obsolete projected attachments are already protected by immutable blobs.
+    if (obsolete != null) {
+      for (var i = snapshot.members.length; i < obsolete.members.length; i++) {
+        final target = _projection(snapshot.path, i);
+        if (await _matches(target, obsolete.members[i])) await target.delete();
+      }
+    }
+    await afterStage?.call(.cleaned);
+  }
+
+  Future<void> _record(NoteSnapshot snapshot) async {
+    final version = File(
+      p.join(
+        directory.path,
+        'snapshots',
+        snapshot.noteId,
+        '${snapshot.version}.json',
+      ),
+    );
+    await _writeJson(version, snapshot);
+    await _writeJson(_head(snapshot.path), snapshot);
+  }
+
+  Future<SnapshotPart> _stage(NotePart part) async {
+    final source = part.file;
+    final bytes = part.bytes;
+    if ((source == null) == (bytes == null))
+      throw ArgumentError('Invalid note member');
+    if (source != null &&
+        p.equals(p.dirname(source.absolute.path), _blobs.absolute.path) &&
+        NoteSnapshot._hexDigest.hasMatch(p.basename(source.path))) {
+      final saved = (
+        digest: p.basename(source.path),
+        length: await source.length(),
+      );
+      if (!await _matches(source, saved)) {
+        throw const FileSystemException(
+          'Immutable note member failed verification',
+        );
+      }
+      return saved;
+    }
+    final digest = source == null
+        ? sha256.convert(bytes!).toString()
+        : await _hash(source);
+    final length = source == null ? bytes!.length : await source.length();
+    final checked = (digest: digest, length: length);
+    final blob = _blob(digest);
+    if (!blob.existsSync()) {
+      final staged = await _stageBytes(
+        source?.openRead() ?? Stream.value(bytes!),
+      );
+      try {
+        if (!await _matches(staged, checked)) {
+          throw const FileSystemException(
+            'Note member changed while it was staged',
+          );
+        }
+        await blob.parent.create(recursive: true);
+        if (!blob.existsSync()) await staged.rename(blob.path);
+      } finally {
+        await _eraseStaging(staged);
+      }
+    } else if (!await _matches(blob, checked)) {
+      throw const FileSystemException(
+        'Existing snapshot member failed verification',
+      );
+    }
+    return checked;
+  }
+
+  Future<void> _publishFile(File source, File target) async {
+    final staged = await _stageBytes(source.openRead());
+    try {
+      await target.parent.create(recursive: true);
+      await staged.rename(target.path);
+    } finally {
+      await _eraseStaging(staged);
+    }
+  }
+
+  Future<void> _writeJson(File target, NoteSnapshot snapshot) async {
+    await _writeRecord(target, snapshot.toJson());
+  }
+
+  Future<void> _writeRecord(File target, Object data) async {
+    final staged = await _stageBytes(
+      Stream.value(utf8.encode(jsonEncode(data))),
+    );
+    try {
+      await target.parent.create(recursive: true);
+      await staged.rename(target.path);
+    } finally {
+      await _eraseStaging(staged);
+    }
+  }
+
+  Future<File> _stageBytes(Stream<List<int>> bytes) async {
+    await _staging.create(recursive: true);
+    final staged = File(p.join(_staging.path, _uuid.v4()));
+    _liveStaging.add(staged.path);
+    try {
+      final target = await staged.open(mode: FileMode.writeOnly);
+      try {
+        await for (final block in bytes) {
+          await target.writeFrom(block);
+        }
+        await target.flush();
+      } finally {
+        await target.close();
+      }
+      return staged;
+    } catch (_) {
+      await _eraseStaging(staged);
+      rethrow;
+    }
+  }
+
+  Future<void> _eraseStaging(File staged) async {
+    try {
+      if (staged.existsSync()) await staged.delete();
+    } finally {
+      _liveStaging.remove(staged.path);
+    }
+  }
+
+  Future<void> removeAbandonedStaging() async {
+    if (!_staging.existsSync()) return;
+    final oldestLive = DateTime.now().subtract(const Duration(days: 1));
+    await for (final entry in _staging.list(followLinks: false)) {
+      if (entry is File &&
+          !_liveStaging.contains(entry.path) &&
+          (await entry.lastModified()).isBefore(oldestLive)) {
+        await entry.delete();
+      }
+    }
+  }
+
+  static Future<String> _hash(File file) async => Isolate.run(() async {
+    final digest = await sha256.bind(file.openRead()).first;
+    return digest.toString();
+  });
+
+  static Future<bool> _matches(
+    File file,
+    SnapshotPart part, {
+    bool force = false,
+  }) async {
+    final before = await file.stat();
+    if (before.type != FileSystemEntityType.file || before.size != part.length)
+      return false;
+    final cached = _checked[file.path];
+    if (!force && cached?.part == part && cached?.modified == before.modified) {
+      return true;
+    }
+    if (await _hash(file) != part.digest) return false;
+    final after = await file.stat();
+    if (after.modified != before.modified || after.size != before.size)
+      return false;
+    if (_checked.length >= 2048) _checked.remove(_checked.keys.first);
+    _checked[file.path] = (part: part, modified: after.modified);
+    return true;
+  }
+
+  static bool _sameGroup(List<SnapshotPart> a, List<SnapshotPart> b) {
+    if (a.length != b.length) return false;
+    return a.indexed.every((entry) => entry.$2 == b[entry.$1]);
+  }
+
+  Future<NoteSnapshot?> _load(File file) async => file.existsSync()
+      ? NoteSnapshot.fromJson(
+          jsonDecode(await file.readAsString()) as Map<String, dynamic>,
+        )
+      : null;
+
+  File _blob(String digest) => File(p.join(_blobs.path, digest));
+  File _head(String path) => File(p.join(_slot(path).path, 'head.json'));
+  File _pending(String path) => File(p.join(_slot(path).path, 'pending.json'));
+  File _moveLog(String path) => File(p.join(_slot(path).path, 'move.json'));
+
+  Directory _slot(String path) => Directory(
+    p.join(
+      _journalDirectory.path,
+      sha256.convert(utf8.encode(path)).toString(),
+    ),
+  );
+
+  File _projection(String path, int index) {
+    if (!path.startsWith('/') ||
+        p.posix.normalize(path) != path ||
+        path == '/' ||
+        path.contains(':') ||
+        path.contains(r'\') ||
+        path.split('/').contains(storageName)) {
+      throw ArgumentError('Invalid note path');
+    }
+    return File(
+      p.join(
+        root.path,
+        '${path.substring(1)}.sbn2${index == 0 ? '' : '.${index - 1}'}',
+      ),
+    );
+  }
+
+  Future<T> _exclusive<T>(String path, Future<T> Function() action) async {
+    final key = _projection(path, 0).absolute.path;
+    final previous = _operations[key];
+    final release = Completer<void>();
+    _operations[key] = release.future;
+    try {
+      await previous;
+      return await action();
+    } finally {
+      if (identical(_operations[key], release.future)) _operations.remove(key);
+      release.complete();
+    }
+  }
+}

@@ -1068,20 +1068,31 @@ class EditorState extends State<Editor> {
           coreInfo.assetCache.allowRemovingAssets = true;
         }
 
-        await Future.wait([
-          FileManager.writeFile(filePath, bson, awaitWrite: true),
-          for (int i = 0; i < assets.length; ++i)
-            assets
-                .getBytes(i)
-                .then(
-                  (bytes) => FileManager.writeFile(
-                    '$filePath.$i',
-                    bytes,
-                    awaitWrite: true,
+        if (FileManager.useLocalNoteGroups) {
+          coreInfo.committedSnapshot = await FileManager.commitLocalNote(
+            coreInfo.filePath,
+            [
+              (file: null, bytes: bson),
+              for (var i = 0; i < assets.length; i++) assets.source(i),
+            ],
+            previous: coreInfo.committedSnapshot,
+          );
+        } else {
+          await Future.wait([
+            FileManager.writeFile(filePath, bson, awaitWrite: true),
+            for (int i = 0; i < assets.length; ++i)
+              assets
+                  .getBytes(i)
+                  .then(
+                    (bytes) => FileManager.writeFile(
+                      '$filePath.$i',
+                      bytes,
+                      awaitWrite: true,
+                    ),
                   ),
-                ),
-          FileManager.removeUnusedAssets(filePath, numAssets: assets.length),
-        ]);
+            FileManager.removeUnusedAssets(filePath, numAssets: assets.length),
+          ]);
+        }
         history.markSaved(captured);
         if (_saveChangedSince(captured)) continue;
 
@@ -1159,6 +1170,12 @@ class EditorState extends State<Editor> {
         0,
         coreInfo.filePath.lastIndexOf(Editor.extension),
       );
+      if (coreInfo.committedSnapshot != null &&
+          FileManager.useLocalNoteGroups) {
+        coreInfo.committedSnapshot = await FileManager.noteGroups.open(
+          coreInfo.filePath,
+        );
+      }
       needsNaming = false;
     }
 
