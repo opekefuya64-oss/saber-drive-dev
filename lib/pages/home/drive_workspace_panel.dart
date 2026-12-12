@@ -4,17 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:saber/data/drive/drive_runtime.dart';
 import 'package:saber/data/drive/drive_tree.dart';
 import 'package:saber/data/drive/drive_workspace.dart';
-
-String driveIssueLabel(String? code) => switch (code) {
-  'network' => '网络不可用、受限或请求过于频繁。任务已保留。',
-  'authorization' => '请重新登录并授权 Google Drive。',
-  'conflict' => '远端文件已变化或提交结果不确定。已暂停此文件以保护两端数据。',
-  'integrity' => '内容或文件身份校验未通过。请保留本地和云端文件。',
-  'format' => '无法完整读取此版本或高保真导出。如有加密或签名，原文件会保留。',
-  'storage' => '存储空间不足或无法访问文件，请检查本地和云端可用空间。',
-  'schedule' => '后台任务未能安排，回到前台时会再次检查。',
-  _ => '操作未完成，本地笔记已保留。请稍后重试。',
-};
+import 'package:saber/pages/home/drive_library_page.dart';
 
 class DriveWorkspacePanel extends StatefulWidget {
   const new({super.key, required this.session});
@@ -166,6 +156,21 @@ class _DriveWorkspacePanelState extends State<DriveWorkspacePanel> {
               icon: const Icon(Icons.sync),
               label: const Text('立即同步'),
             ),
+            OutlinedButton.icon(
+              onPressed: busy
+                  ? null
+                  : () => _run(() async {
+                      final reader = await widget.session.openLibrary();
+                      if (!context.mounted) return;
+                      await Navigator.of(context).push<void>(
+                        MaterialPageRoute(
+                          builder: (_) => DriveLibraryPage(library: reader),
+                        ),
+                      );
+                    }),
+              icon: const Icon(Icons.cloud_download_outlined),
+              label: Text(sample ? '重建列表与恢复样本' : '从 Drive 恢复笔记'),
+            ),
             IconButton(
               onPressed: busy ? null : _refresh,
               icon: const Icon(Icons.refresh),
@@ -181,9 +186,16 @@ class _DriveWorkspacePanelState extends State<DriveWorkspacePanel> {
               '本地 v${note["local_version"]}   Source v${note["source_version"]}   PDF v${note["pdf_version"]}',
             ),
             trailing: Icon(
-              jobs.any((j) => j['note_id'] == note['id'])
+              note['source_issue'] != null || note['pdf_issue'] != null
+                  ? Icons.warning_amber_rounded
+                  : note['cloud_only'] == 1
+                  ? Icons.cloud_download_outlined
+                  : jobs.any((j) => j['note_id'] == note['id'])
                   ? Icons.cloud_upload_outlined
-                  : Icons.cloud_done_outlined,
+                  : note['local_version'] == note['source_version'] &&
+                        note['local_version'] == note['pdf_version']
+                  ? Icons.cloud_done_outlined
+                  : Icons.description_outlined,
             ),
           ),
       ],

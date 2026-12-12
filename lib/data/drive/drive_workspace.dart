@@ -2,15 +2,12 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
-import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
-import 'package:perfect_freehand/perfect_freehand.dart';
-import 'package:saber/components/canvas/_stroke.dart';
 import 'package:saber/data/drive/drive_api.dart';
+import 'package:saber/data/drive/drive_demo.dart';
 import 'package:saber/data/drive/drive_tree.dart';
 import 'package:saber/data/drive/paired_note_publisher.dart';
 import 'package:saber/data/drive/queued_drive_sample.dart';
-import 'package:saber/data/editor/editor_core_info.dart';
 import 'package:saber/data/note_storage/local_note_index.dart';
 import 'package:saber/data/note_storage/note_file_group_store.dart';
 import 'package:saber/data/note_storage/note_metadata_index.dart';
@@ -130,15 +127,28 @@ class DriveWorkspace {
     }
   }
 
-  Future<void> setOptions(DriveOptions options) async {
-    if (reader) throw const LostNoteSyncLease();
+  /// Explicitly entering recovery can bind a new library without enabling
+  /// uploads. Existing libraries cannot silently change their account.
+  Future<void> bindOwner() async {
+    if (reader ||
+        space != .personal ||
+        !personalDriveAccepted ||
+        !_active.existsSync() ||
+        _active.readAsStringSync() != library.account) {
+      throw const LostNoteSyncLease();
+    }
     await prepare();
-    if (space == DriveSpace.personal &&
-        options.automatic &&
-        !_owner.existsSync()) {
+    if (!_owner.existsSync()) {
       await _owner.create(exclusive: true);
       await _owner.writeAsString(library.account, flush: true);
     }
+    if (!active) throw const LostNoteSyncLease();
+  }
+
+  Future<void> setOptions(DriveOptions options) async {
+    if (reader) throw const LostNoteSyncLease();
+    await prepare();
+    if (space == .personal && options.automatic) await bindOwner();
     if (!active) throw const LostNoteSyncLease();
     final staged = File('${_config.path}.new');
     await staged.writeAsString(jsonEncode(options.toJson()), flush: true);
@@ -182,61 +192,16 @@ class DriveWorkspace {
     );
   }
 
-  static const demoPath = '/Saber Demo/Linear algebra';
+  static const demoPath = DriveDemo.path;
 
   Future<NoteSnapshot> generate() async {
     if (reader || space != DriveSpace.sample || !active)
       throw const LostNoteSyncLease();
     await prepare();
-    final previous = await store.open(demoPath);
-    final version = (previous?.version ?? 0) + 1;
-    final info = EditorCoreInfo.fromJson(
-      {'v': EditorCoreInfo.sbnVersion, 'p': 'lined', 'l': 64, 'lt': 1},
-      filePath: demoPath,
-      onlyFirstPage: true,
-    );
-    try {
-      final page = info.pages.single;
-      final n = version % 8;
-      for (final (i, points) in <List<Offset>>[
-        [const Offset(122, 235), const Offset(780, 235)],
-        [
-          const Offset(135, 255),
-          const Offset(235, 100),
-          const Offset(335, 255),
-        ],
-        [const Offset(185, 190), const Offset(285, 190)],
-        [const Offset(420, 165), const Offset(560, 165)],
-        [const Offset(420, 215), const Offset(560, 215)],
-        [
-          const Offset(630, 174),
-          Offset(695, 246.0 + n * 7),
-          const Offset(818, 94),
-        ],
-      ].indexed) {
-        final s = Stroke(
-          page: page,
-          pageIndex: 0,
-          color: i == 0 ? const Color(0xffffdd00) : const Color(0xff15378c),
-          pressureEnabled: false,
-          options: StrokeOptions(
-            size: i == 0 ? 56 : 12,
-            thinning: 0,
-            streamline: 0,
-          )..isComplete = true,
-          toolId: i == 0 ? .highlighter : .ballpointPen,
-        )..addPoints(points);
-        page.strokes.add(s);
-      }
-      final (body, _) = info.saveToBinary(currentPageIndex: 0);
-      final snapshot = await store.commit(demoPath, [
-        (file: null, bytes: body),
-      ], expected: previous);
-      await _record(snapshot, allowNew: true);
-      return snapshot;
-    } finally {
-      info.dispose();
-    }
+    final snapshot = await DriveDemo.write(store);
+    if (!active) throw const LostNoteSyncLease();
+    await _record(snapshot, allowNew: true);
+    return snapshot;
   }
 
   /// Called only after a reliable editor commit. Previously existing notes,

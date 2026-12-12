@@ -280,6 +280,27 @@ class FileManager {
     return committed;
   }
 
+  /// Publish a validated restore to the local UI without enrolling it as
+  /// a newly created Drive note. This path never calls onDriveCommit.
+  static Future<void> acceptRestoredNote(NoteSnapshot snapshot) async {
+    if (!useLocalNoteGroups) throw StateError('Cloud backend changed');
+    final store = noteGroups;
+    final head = await store.open(snapshot.path);
+    if (head == null ||
+        head.noteId != snapshot.noteId ||
+        head.version != snapshot.version ||
+        head.digest != snapshot.digest) {
+      throw StateError('Restored head changed');
+    }
+    await recordLocalSnapshot(noteIndexFile(store), head);
+    if (!useLocalNoteGroups || store.root.path != documentsDirectory) {
+      throw StateError('Local library changed');
+    }
+    final filePath = snapshot.path + Editor.extension;
+    await _saveFileAsRecentlyAccessed(filePath);
+    broadcastFileWrite(.write, filePath);
+  }
+
   static Future<void> _recordLocalSnapshot(
     NoteSnapshot snapshot, {
     bool created = false,

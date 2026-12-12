@@ -13,6 +13,7 @@ import 'package:saber/data/drive/drive_workspace.dart';
 import 'package:saber/data/drive/queued_drive_sample.dart';
 import 'package:saber/data/editor/editor_core_info.dart';
 import 'package:saber/main.dart' show scheduleQueuedDriveSample;
+import 'package:saber/pages/home/drive_self_check.dart';
 import 'package:saber/pages/home/drive_workspace_panel.dart';
 
 class DriveLabPage extends StatefulWidget {
@@ -203,6 +204,12 @@ class _DriveLabPageState extends State<DriveLabPage> {
               '真实云端验收前，个人笔记不会自动上传。自动卸载已关闭。',
             ),
           const SizedBox(height: 12),
+          const DriveSelfCheck(),
+          const SizedBox(height: 16),
+          Text(
+            '连接 Google Drive',
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
           TextField(
             controller: _clientId,
             decoration: const InputDecoration(labelText: 'Web OAuth client ID'),

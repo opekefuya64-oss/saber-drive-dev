@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:saber/data/drive/drive_demo.dart';
 import 'package:saber/data/drive/drive_workspace.dart';
 import 'package:saber/data/drive/queued_drive_sample.dart';
 import 'package:saber/data/flavor_config.dart';
@@ -30,6 +31,19 @@ void main() {
     demo = DriveWorkspace.sample(root, 'fake');
   });
   tearDown(() => root.delete(recursive: true));
+
+  test('entirely offline handout self-check restores ink, searchable PDF and verified attachment', () async {
+    final checked = await DriveDemo.check(root);
+    expect(checked.snapshot.members, hasLength(2));
+    expect(checked.strokes, 12);
+    expect(checked.sourceLength, greaterThan(0));
+    expect(checked.pdf.lengthSync(), greaterThan(0));
+    final probe = Platform.environment['SABER_PDF_PROBE'];
+    if (probe != null) await checked.pdf.copy('$probe/offline-demo.pdf');
+    await checked.dispose();
+    expect(checked.pdf.existsSync(), isFalse);
+    expect((await demo.status()).jobs, isEmpty);
+  });
 
   test(
     'development configuration cannot publish private files or restored copies',

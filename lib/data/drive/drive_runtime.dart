@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:saber/components/canvas/pencil_shader.dart';
 import 'package:saber/data/drive/drive_api.dart';
 import 'package:saber/data/drive/drive_authorization.dart';
+import 'package:saber/data/drive/drive_library.dart';
 import 'package:saber/data/drive/drive_tree.dart';
 import 'package:saber/data/drive/drive_workspace.dart';
 import 'package:saber/data/drive/queued_drive_sample.dart';
@@ -223,9 +224,39 @@ class DriveRuntime {
     if (enrolled) unawaited(arm());
   }
 
+  DriveLibrary get library => DriveLibrary(
+    workspace: workspace.space == .sample
+        ? DriveWorkspace.sample(support, identity, reader: true)
+        : workspace,
+    createClient: client,
+    isCurrent: () => identical(current, this) && _active,
+  );
+
+  Future<DriveLibrary> openLibrary() async {
+    if (workspace.space == .personal) {
+      if (!FileManager.useLocalNoteGroups)
+        throw const DriveFailure(
+          DriveFailureCode.conflict,
+          'Nextcloud already owns the library',
+        );
+      await workspace.bindOwner();
+    }
+    final reader = library;
+    reader.check();
+    return reader;
+  }
+
   Future<void> replay() async {
     if (!_active) return;
     try {
+      final reader = library;
+      if (reader.workspace.database.existsSync()) {
+        try {
+          await reader.recover();
+        } catch (_) {
+          _notify('storage');
+        }
+      }
       await workspace.replay();
       await arm();
     } on Exception {
