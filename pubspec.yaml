@@ -149,6 +149,9 @@ dependencies:
   flutter_web_auth_2: ^6.0.0
 
   pdfrx: ^3.0.0
+  # Use the same PDFium instance and worker as the editor for vector export.
+  pdfium_dart: 0.4.3
+  ffi: ^2.2.0
   path: ^1.9.1
 
   stow: ^0.6.0
