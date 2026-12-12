@@ -22,15 +22,20 @@ enum DriveFailureCode {
 }
 
 class DriveFailure implements Exception {
-  const new(this.code, this.operation, {this.status});
+  const new(this.code, this.operation, {this.status, this.retryAfter});
 
   final DriveFailureCode code;
   final String operation;
   final int? status;
+  final Duration? retryAfter;
 
   @override
   String toString() =>
       '${code.name}: $operation${status == null ? '' : ' (HTTP $status)'}';
+}
+
+class DriveDownloadCancelled implements Exception {
+  const new();
 }
 
 class DriveFile {
@@ -192,6 +197,7 @@ class DriveApi {
           refreshed = true;
           continue;
         }
+        final serverDelay = _retryAfter(response.headers['retry-after']);
         var throttled = false;
         if (response.statusCode == 403) {
           final error = await http.Response.fromStream(response)
@@ -199,6 +205,16 @@ class DriveApi {
           try {
             final details = _json(error)['error'];
             if (details case {'errors': final List<dynamic> reasons}) {
+              if (reasons.any(
+                (reason) =>
+                    reason is Map && reason['reason'] == 'storageQuotaExceeded',
+              )) {
+                throw const DriveFailure(
+                  DriveFailureCode.storage,
+                  'Drive storage full',
+                  status: 403,
+                );
+              }
               throttled = reasons.any(
                 (reason) =>
                     reason is Map &&
@@ -218,28 +234,36 @@ class DriveApi {
               headers: error.headers,
             );
           }
-          if (!retry || attempt >= 3) {
+          if (!retry || attempt >= 3 || (serverDelay?.inSeconds ?? 0) > 30) {
             throw DriveFailure(
               DriveFailureCode.network,
               operation,
               status: response.statusCode,
+              retryAfter: serverDelay,
             );
           }
+        }
+        if (_retryable(response.statusCode) &&
+            serverDelay != null &&
+            (!retry || attempt >= 3 || serverDelay.inSeconds > 30)) {
+          await response.stream.drain<void>().timeout(_timeout);
+          throw DriveFailure(
+            DriveFailureCode.network,
+            operation,
+            status: response.statusCode,
+            retryAfter: serverDelay,
+          );
         }
         if (!throttled &&
             (!retry || !_retryable(response.statusCode) || attempt >= 3)) {
           return response;
         }
-        final retryAfter = int.tryParse(response.headers['retry-after'] ?? '');
         if (!throttled) {
           await response.stream.drain<void>().timeout(_timeout);
         }
         await _pause(
-          Duration(
-            milliseconds: retryAfter == null
-                ? (250 << attempt) + Random().nextInt(150)
-                : retryAfter.clamp(0, 30) * 1000,
-          ),
+          serverDelay ??
+              Duration(milliseconds: (250 << attempt) + Random().nextInt(150)),
         );
         token = await _token();
         continue;
@@ -254,6 +278,20 @@ class DriveApi {
       token = await _token();
     }
     throw DriveFailure(DriveFailureCode.network, operation);
+  }
+
+  static Duration? _retryAfter(String? header) {
+    if (header == null) return null;
+    final seconds = int.tryParse(header);
+    if (seconds != null && seconds >= 0) {
+      return Duration(seconds: min(seconds, 31536000));
+    }
+    try {
+      final delay = HttpDate.parse(header).difference(DateTime.now());
+      return delay.isNegative ? Duration.zero : delay;
+    } on HttpException {
+      return null;
+    }
   }
 
   Future<http.Response> _request(
@@ -330,10 +368,25 @@ class DriveApi {
     String role, {
     bool folders = false,
   }) async {
-    const operation = 'Find test entry';
+    return listEntries(parent, role: role, folders: folders, limit: 2);
+  }
+
+  /// Enumerates only files visible with drive.file. Treat incomplete searches
+  /// and pagination loops as conflicts, never as an empty library.
+  Future<List<DriveFile>> listEntries(
+    String parent, {
+    String? role,
+    bool folders = false,
+    int? limit,
+  }) async {
+    const operation = 'List managed entries';
     final found = <DriveFile>[];
+    final seen = <String>{};
     String? pageToken;
     do {
+      if (pageToken != null && !seen.add(pageToken)) {
+        throw const DriveFailure(DriveFailureCode.protocol, operation);
+      }
       final response = await _request(
         operation,
         'GET',
@@ -341,8 +394,9 @@ class DriveApi {
           'q':
               "'${_id(parent)}' in parents and trashed = false "
               "${folders ? "and mimeType = '$driveFolderMime' " : ''}"
-              "and appProperties has { key='saberPhase1' and value='${_id(role)}' }",
+              "${role == null ? '' : "and appProperties has { key='saberPhase1' and value='${_id(role)}' }"}",
           'spaces': 'drive',
+          'pageSize': '1000',
           'fields': 'nextPageToken,incompleteSearch,files($_fields)',
           'pageToken': ?pageToken,
         }),
@@ -359,7 +413,7 @@ class DriveApi {
         ),
       );
       pageToken = data['nextPageToken'] as String?;
-    } while (pageToken != null && found.length < 2);
+    } while (pageToken != null && (limit == null || found.length < limit));
     return found;
   }
 
@@ -369,7 +423,7 @@ class DriveApi {
     String name,
     String role,
   ) async {
-    const operation = 'Create test folder';
+    const operation = 'Create managed folder';
     final response = await _request(
       operation,
       'POST',
@@ -397,6 +451,9 @@ class DriveApi {
     required int size,
     String role = 'sample',
     DriveFile? previous,
+    String mimeType = 'application/octet-stream',
+    Map<String, String> properties = const {},
+    bool updateLocation = false,
   }) async {
     const operation = 'Open resumable upload';
     final response = await _request(
@@ -406,18 +463,28 @@ class DriveApi {
         previous == null
             ? '/upload/drive/v3/files'
             : '/upload/drive/v3/files/${_id(id)}',
-        {'uploadType': 'resumable', 'fields': _fields},
+        {
+          'uploadType': 'resumable',
+          'fields': _fields,
+          if (updateLocation && previous != null) ..._move(previous, parent),
+        },
       ),
       json: {
         if (previous == null) ...{
           'id': _id(id),
           'name': name,
           'parents': [_id(parent)],
+          if (properties.isNotEmpty) 'mimeType': mimeType,
         },
-        'appProperties': {'saberPhase1': role, 'saberOperation': operationId},
+        if (previous != null && updateLocation) 'name': name,
+        'appProperties': {
+          ...properties,
+          'saberPhase1': role,
+          'saberOperation': operationId,
+        },
       },
       headers: {
-        'X-Upload-Content-Type': 'application/octet-stream',
+        'X-Upload-Content-Type': mimeType,
         'X-Upload-Content-Length': '$size',
         'If-Match': ?previous?.etag,
       },
@@ -430,12 +497,45 @@ class DriveApi {
     return uploadSession(response.headers['location'] ?? '');
   }
 
+  static Map<String, String> _move(DriveFile old, String parent) {
+    if (old.parents.length != 1) {
+      throw const DriveFailure(DriveFailureCode.conflict, 'Unexpected parent');
+    }
+    if (old.parents.single == parent) return const {};
+    return {
+      'addParents': _id(parent),
+      'removeParents': _id(old.parents.single),
+    };
+  }
+
+  Future<void> relocate(
+    DriveFile previous, {
+    required String parent,
+    required String name,
+    required Map<String, String> properties,
+  }) async {
+    const operation = 'Move managed file';
+    final result = await _request(
+      operation,
+      'PATCH',
+      _url('/drive/v3/files/${_id(previous.id)}', {
+        'fields': _fields,
+        ..._move(previous, parent),
+      }),
+      headers: {'If-Match': ?previous.etag},
+      json: {'name': name, 'appProperties': properties},
+      retry: false,
+    );
+    if (result.statusCode != 200) throw _failed(operation, result.statusCode);
+  }
+
   /// Returns null when Drive confirms the media commit.
   Future<int?> uploadPart(
     Uri session,
     int total, {
     int start = 0,
     List<int> bytes = const [],
+    String? mimeType,
   }) async {
     const operation = 'Send or check upload data';
     final range = bytes.isEmpty
@@ -445,7 +545,7 @@ class DriveApi {
       operation,
       'PUT',
       uploadSession(session.toString()),
-      headers: {'Content-Range': range},
+      headers: {'Content-Range': range, 'Content-Type': ?mimeType},
       bytes: bytes,
       // On a lost response the caller queries the persisted session offset.
       retry: bytes.isEmpty,
@@ -465,9 +565,21 @@ class DriveApi {
 
   Future<DriveFingerprint> download(
     DriveFile expected,
-    File destination,
-  ) async {
+    File destination, {
+    bool Function()? cancelled,
+    void Function(int received, int total)? progress,
+  }) async {
     const operation = 'Download and verify';
+    void check() {
+      if (cancelled?.call() ?? false) throw const DriveDownloadCancelled();
+    }
+
+    check();
+    final total = expected.size;
+    if (total == null || total < 0) {
+      throw const DriveFailure(DriveFailureCode.integrity, operation);
+    }
+    int received = 0;
     // A dedicated directory makes concurrent temporary names independent.
     final scratch = await destination.parent.createTemp('.drive-download-');
     final part = File('${scratch.path}/media');
@@ -490,7 +602,13 @@ class DriveApi {
         final content = response.stream.timeout(_timeout).asyncMap((
           chunk,
         ) async {
+          check();
+          received += chunk.length;
+          if (received > total) {
+            throw const DriveFailure(DriveFailureCode.integrity, operation);
+          }
           await output.writeFrom(chunk);
+          progress?.call(received, total);
           return chunk;
         });
         result = await DriveFingerprint.read(content);
@@ -498,6 +616,7 @@ class DriveApi {
       } finally {
         await output.close();
       }
+      check();
       if (!result.matches(expected)) {
         throw const DriveFailure(DriveFailureCode.integrity, operation);
       }
@@ -507,6 +626,7 @@ class DriveApi {
           latest.version != expected.version) {
         throw const DriveFailure(DriveFailureCode.conflict, operation);
       }
+      check();
       if (destination.existsSync()) {
         throw const DriveFailure(
           DriveFailureCode.storage,

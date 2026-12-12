@@ -24,12 +24,16 @@ class NoteSyncCoordinator {
     required this.library,
     required this.publish,
     required this.canPublish,
+    this.output = NoteOutput.source,
     int Function()? clock,
   }) : clock = clock ?? _now;
 
   final NoteMetadataIndex Function() openIndex;
   final NoteLibrary library;
   final NotePublisher publish;
+
+  /// Null allows the paired Source/PDF publisher to service either queue.
+  final NoteOutput? output;
   final bool Function() canPublish;
   final int Function() clock;
   Timer? _wake;
@@ -45,7 +49,7 @@ class NoteSyncCoordinator {
     final index = openIndex();
     final int? due;
     try {
-      due = index.nextWake(library, output: .source);
+      due = index.nextWake(library, output: output);
     } finally {
       index.close();
     }
@@ -73,7 +77,7 @@ class NoteSyncCoordinator {
     try {
       final index = openIndex();
       try {
-        final claim = index.claim(library, clock(), output: .source);
+        final claim = index.claim(library, clock(), output: output);
         if (claim == null) return false;
         void checkpoint(Map<String, dynamic> state) {
           if (_disposed ||
@@ -97,9 +101,13 @@ class NoteSyncCoordinator {
             claim,
             clock(),
             conflict: failure.code == .conflict || failure.code == .integrity,
+            error: failure.code.name,
+            retryAfter: failure.retryAfter,
           );
+        } on FormatException {
+          index.fail(claim, clock(), conflict: true, error: 'format');
         } on Exception {
-          index.fail(claim, clock());
+          index.fail(claim, clock(), error: 'interrupted');
         }
         return true;
       } finally {
@@ -119,7 +127,9 @@ class NoteSyncCoordinator {
 /// Coalesce network traffic while preserving a maximum delay for large media.
 Duration sourceDelay(NoteSnapshot snapshot) {
   final total = snapshot.members.fold<int>(0, (sum, part) => sum + part.length);
-  if (total >= 100 * 1024 * 1024) return const Duration(seconds: 24);
-  if (total >= 20 * 1024 * 1024) return const Duration(seconds: 12);
+  // A full source plus a reading copy of a 200 MiB scan costs ~400 MiB.
+  // Bound sustained editing to one batch per 9/3 minutes for large notes.
+  if (total >= 100000000) return const Duration(minutes: 3);
+  if (total >= 20000000) return const Duration(minutes: 1);
   return NoteMetadataIndex.debounce;
 }

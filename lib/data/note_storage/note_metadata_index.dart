@@ -112,7 +112,26 @@ class NoteMetadataIndex {
           );
           PRAGMA user_version = 1;
         """);
+        continue upgrade;
+      upgrade:
       case 1:
+        _db.execute("""
+          ALTER TABLE notes ADD COLUMN keep_offline INTEGER NOT NULL DEFAULT 0;
+          ALTER TABLE notes ADD COLUMN cloud_only INTEGER NOT NULL DEFAULT 0;
+          ALTER TABLE jobs ADD COLUMN last_error TEXT;
+          ALTER TABLE jobs ADD COLUMN delay_ms INTEGER NOT NULL DEFAULT 6000;
+          ALTER TABLE remote_files ADD COLUMN path TEXT;
+          ALTER TABLE remote_files ADD COLUMN verified TEXT;
+          CREATE TABLE drive_folders(
+            account TEXT NOT NULL, library TEXT NOT NULL,
+            parent TEXT NOT NULL, name TEXT NOT NULL, role TEXT NOT NULL,
+            file_id TEXT NOT NULL, confirmed INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY(account,library,parent,name),
+            UNIQUE(account, library, file_id)
+          );
+          PRAGMA user_version = 2;
+        """);
+      case 2:
         return;
       default:
         throw StateError('Unsupported note index schema version');
@@ -156,6 +175,65 @@ class NoteMetadataIndex {
     [..._library(library), id],
   ).singleOrNull;
 
+  Row? noteAt(NoteLibrary library, String path) => _db.select(
+    'SELECT * FROM notes WHERE account=? AND library=? AND path=?',
+    [..._library(library), path],
+  ).singleOrNull;
+
+  List<Row> notes(NoteLibrary library) => _db.select(
+    'SELECT * FROM notes WHERE account=? AND library=? ORDER BY path',
+    _library(library),
+  );
+
+  List<Row> queue(NoteLibrary library) => _db.select(
+    'SELECT note_id,output,wanted,active,due,lease_until,attempts,conflict,last_error '
+    'FROM jobs WHERE account=? AND library=? ORDER BY due',
+    _library(library),
+  );
+
+  Row? folder(NoteLibrary library, String parent, String name) => _db.select(
+    'SELECT * FROM drive_folders WHERE account=? AND library=? AND parent=? AND name=?',
+    [..._library(library), parent, name],
+  ).singleOrNull;
+
+  /// Persist a generated id before POST. A racing process must use the
+  /// winner's reservation, even if Drive list does not yet show the folder.
+  String reserveFolder(
+    NoteLibrary library,
+    String parent,
+    String name,
+    String role,
+    String id,
+  ) => _transaction(() {
+    _db.execute(
+      """
+      INSERT INTO drive_folders(account,library,parent,name,role,file_id)
+      VALUES(?,?,?,?,?,?) ON CONFLICT(account,library,parent,name) DO NOTHING
+    """,
+      [..._library(library), parent, name, role, id],
+    );
+    final saved = folder(library, parent, name)!;
+    if (saved['role'] != role) throw StateError('Folder role mismatch');
+    return saved['file_id'] as String;
+  });
+
+  void confirmFolder(NoteLibrary library, String id) => _db.execute(
+    'UPDATE drive_folders SET confirmed=1 WHERE account=? AND library=? AND file_id=?',
+    [..._library(library), id],
+  );
+
+  Map<String, dynamic>? verified(SyncKey key) {
+    final json =
+        _db
+                .select(
+                  'SELECT verified FROM remote_files WHERE $_jobKey',
+                  _key(key),
+                )
+                .singleOrNull?['verified']
+            as String?;
+    return json == null ? null : jsonDecode(json) as Map<String, dynamic>;
+  }
+
   int? versionForStore(NoteLibrary library, String storeId) =>
       _db.select(
             'SELECT local_version FROM notes WHERE account=? AND library=? AND store_id=?',
@@ -170,6 +248,7 @@ class NoteMetadataIndex {
     NoteSnapshot snapshot, {
     required int now,
     bool enqueueSource = false,
+    bool enqueueReadingCopy = false,
     Duration delay = debounce,
   }) => _transaction(() {
     final libraryKey = _library(library);
@@ -180,6 +259,11 @@ class NoteMetadataIndex {
     final id =
         byStore?['id'] as String? ?? _registerPath(library, snapshot.path, now);
     final current = byStore ?? readNote(library, id)!;
+    if (current['cloud_only'] == 1 ||
+        (current['store_id'] != null &&
+            current['store_id'] != snapshot.noteId)) {
+      throw StateError('This path already belongs to a different note');
+    }
     final previous = current['local_version'] as int;
     if (previous > snapshot.version) return id;
     if (previous == snapshot.version && current['digest'] != snapshot.digest) {
@@ -216,10 +300,21 @@ class NoteMetadataIndex {
         snapshot.committedAt,
       ],
     );
+    final moved = current['path'] != snapshot.path;
     if (enqueueSource &&
-        (current['source_version'] as int) < snapshot.version) {
+        ((current['source_version'] as int) < snapshot.version || moved)) {
       _enqueue(
         (library: library, noteId: id, output: .source),
+        snapshot,
+        encoded,
+        now,
+        delay,
+      );
+    }
+    if (enqueueReadingCopy &&
+        ((current['pdf_version'] as int) < snapshot.version || moved)) {
+      _enqueue(
+        (library: library, noteId: id, output: .pdf),
         snapshot,
         encoded,
         now,
@@ -251,32 +346,37 @@ class NoteMetadataIndex {
     int now,
     Duration delay,
   ) {
+    final delayMs = delay.inMilliseconds;
+    final maximum = max(maxDebounce.inMilliseconds, delayMs * 3);
     _db.execute(
       """
-      INSERT INTO jobs(account,library,note_id,output,wanted,wanted_snapshot,first_requested,due)
-      VALUES(?,?,?,?,?,?,?,?)
+      INSERT INTO jobs(account,library,note_id,output,wanted,wanted_snapshot,first_requested,due,delay_ms)
+      VALUES(?,?,?,?,?,?,?,?,?)
       ON CONFLICT(account,library,note_id,output) DO UPDATE SET
         wanted=excluded.wanted,wanted_snapshot=excluded.wanted_snapshot,
-        first_requested=CASE WHEN jobs.active=jobs.wanted
+        delay_ms=excluded.delay_ms,
+        first_requested=CASE WHEN jobs.active_snapshot=jobs.wanted_snapshot
           THEN excluded.first_requested ELSE jobs.first_requested END,
         due=CASE WHEN jobs.active IS NOT NULL THEN jobs.due
           ELSE MIN(excluded.due,jobs.first_requested+?) END
-      WHERE excluded.wanted>jobs.wanted
+      WHERE excluded.wanted>jobs.wanted OR
+        (excluded.wanted=jobs.wanted AND excluded.wanted_snapshot<>jobs.wanted_snapshot)
       """,
       [
         ..._key(key),
         snapshot.version,
         encoded,
         now,
-        now + min(delay.inMilliseconds, maxDebounce.inMilliseconds),
-        maxDebounce.inMilliseconds,
+        now + delayMs,
+        delayMs,
+        maximum,
       ],
     );
   }
 
   void requestNow(NoteLibrary library, String noteId, int now) => _db.execute(
     """
-    UPDATE jobs SET due=MIN(due,?)
+    UPDATE jobs SET due=MIN(due,?),delay_ms=0
     WHERE account=? AND library=? AND note_id=? AND attempts=0
     """,
     [now, ..._library(library), noteId],
@@ -286,8 +386,11 @@ class NoteMetadataIndex {
       _db
               .select(
                 """
-    SELECT MIN(MAX(due,COALESCE(lease_until,0))) AS due
-    FROM jobs WHERE account=? AND library=? AND conflict=0 AND (? IS NULL OR output=?)
+    SELECT MIN(MAX(due,COALESCE((
+      SELECT MAX(b.lease_until) FROM jobs b
+      WHERE b.account=j.account AND b.library=j.library
+    ),0))) AS due
+    FROM jobs j WHERE account=? AND library=? AND conflict=0 AND (? IS NULL OR output=?)
     """,
                 [..._library(library), output?.name, output?.name],
               )
@@ -299,9 +402,11 @@ class NoteMetadataIndex {
         final row = _db
             .select(
               """
-      SELECT * FROM jobs WHERE account=? AND library=? AND conflict=0 AND due<=?
+      SELECT * FROM jobs j WHERE account=? AND library=? AND conflict=0 AND due<=?
       AND (? IS NULL OR output=?)
-      AND (lease_until IS NULL OR lease_until<=?) ORDER BY due,note_id,output LIMIT 1
+      AND NOT EXISTS (SELECT 1 FROM jobs b WHERE b.account=j.account
+          AND b.library=j.library AND b.lease_until>?)
+      ORDER BY due,note_id,output DESC LIMIT 1
       """,
               [..._library(library), now, output?.name, output?.name, now],
             )
@@ -393,45 +498,59 @@ class NoteMetadataIndex {
         );
         _db.execute(
           """
-      INSERT INTO remote_files(account,library,note_id,output,file_id,version,revision)
-      VALUES(?,?,?,?,?,?,?) ON CONFLICT(account,library,note_id,output) DO UPDATE SET
-        file_id=excluded.file_id,version=excluded.version,revision=excluded.revision
+      INSERT INTO remote_files(account,library,note_id,output,file_id,version,revision,path,verified)
+      VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(account,library,note_id,output) DO UPDATE SET
+        file_id=excluded.file_id,version=excluded.version,revision=excluded.revision,
+        path=excluded.path, verified=excluded.verified
       """,
-          [..._key(key), remote.id, remote.version, remote.revision],
+          [
+            ..._key(key),
+            remote.id,
+            remote.version,
+            remote.revision,
+            claim.snapshot.path,
+            _verifiedCheckpoint(current),
+          ],
         );
-        if ((current['wanted'] as int) <= claim.version) {
+        if (current['wanted_snapshot'] == current['active_snapshot']) {
           _db.execute('DELETE FROM jobs WHERE $_jobKey', _key(key));
         } else {
           _db.execute(
             """
         UPDATE jobs SET active=NULL,active_snapshot=NULL,operation=NULL,lease=NULL,
-          lease_until=NULL,checkpoint=NULL,attempts=0,
-          due=MAX(?,MIN(first_requested+?,first_requested+?)) WHERE $_jobKey
+          lease_until=NULL,checkpoint=NULL,attempts=0,last_error=NULL,
+          due=MAX(?,first_requested+delay_ms) WHERE $_jobKey
         """,
-            [
-              now,
-              debounce.inMilliseconds,
-              maxDebounce.inMilliseconds,
-              ..._key(key),
-            ],
+            [now, ..._key(key)],
           );
         }
         return true;
       });
 
-  bool fail(SyncClaim claim, int now, {bool conflict = false}) =>
-      _transaction(() {
-        if (_leased(claim, now) == null) return false;
-        final wait = min(6 * 60 * 60, 2 << min(claim.attempts, 14));
-        _db.execute(
-          """
-      UPDATE jobs SET lease=NULL,lease_until=NULL,attempts=attempts+1,due=?,conflict=?
+  String? _verifiedCheckpoint(Row row) {
+    final state = jsonDecode(row['checkpoint'] as String? ?? '{}') as Map;
+    return state['verified'] == null ? null : jsonEncode(state['verified']);
+  }
+
+  bool fail(
+    SyncClaim claim,
+    int now, {
+    bool conflict = false,
+    String? error,
+    Duration? retryAfter,
+  }) => _transaction(() {
+    if (_leased(claim, now) == null) return false;
+    final wait = min(6 * 60 * 60, 2 << min(claim.attempts, 14));
+    final waitMs = max(wait * 1000, retryAfter?.inMilliseconds ?? 0);
+    _db.execute(
+      """
+      UPDATE jobs SET lease=NULL,lease_until=NULL,attempts=attempts+1,due=?,conflict=?,last_error=?
       WHERE $_jobKey
       """,
-          [now + wait * 1000, conflict ? 1 : 0, ..._key(claim.key)],
-        );
-        return true;
-      });
+      [now + waitMs, conflict ? 1 : 0, error, ..._key(claim.key)],
+    );
+    return true;
+  });
 
   Row? _leased(SyncClaim claim, int now) => _db
       .select(
