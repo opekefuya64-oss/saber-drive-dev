@@ -2,7 +2,6 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
-import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:saber/data/drive/drive_api.dart';
@@ -159,7 +158,7 @@ Future<bool> runQueuedDriveSampleWorker(Map<String, dynamic>? input) async {
       return true;
     final lab = QueuedDriveSample(storage, identity);
     if (!lab.isActive || !await auth.hasDriveAccess()) return true;
-    api = DriveApi(http.Client(), auth.tokenProvider());
+    api = DriveApi.authenticated(auth.tokenProvider());
     return !await lab.pump(api);
   } on DriveFailure catch (failure) {
     return failure.code != .network;

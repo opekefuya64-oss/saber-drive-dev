@@ -3,7 +3,6 @@ import 'dart:io';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart';
-import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:saber/components/canvas/pencil_shader.dart';
@@ -191,7 +190,7 @@ class DriveRuntime {
 
   DriveApi client() {
     final credentials = _auth.tokenProvider();
-    return DriveApi(http.Client(), ({rejectedToken}) async {
+    return DriveApi.authenticated(({rejectedToken}) async {
       if (!_active)
         throw const DriveFailure(
           DriveFailureCode.authorization,

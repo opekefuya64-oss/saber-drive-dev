@@ -6,6 +6,7 @@ import 'dart:math';
 
 import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
+import 'package:http/io_client.dart';
 
 const driveScope = 'https://www.googleapis.com/auth/drive.file';
 const driveFolderMime = 'application/vnd.google-apps.folder';
@@ -119,6 +120,11 @@ typedef _Request = http.BaseRequest Function();
 
 /// The HTTP client belongs to one authenticated account for its entire lifetime.
 class DriveApi {
+  /// Never inherit the optional certificate exceptions of a self-hosted
+  /// Nextcloud server from the application's global HttpOverrides.
+  new authenticated(DriveToken token)
+    : this(IOClient(HttpClient()..badCertificateCallback = null), token);
+
   new(
     this._client,
     this._token, {

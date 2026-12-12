@@ -24,6 +24,18 @@ class const SaberSyncInterface()
     extends AbstractSyncInterface<SaberSyncFile, File, WebDavFile> {
   static final log = Logger('SaberSyncInterface');
 
+  /// Direct scans and previously queued entries bypass the browse UI.
+  /// Fence both directions before reading, writing or propagating a deletion.
+  static void _checkPath(String path) {
+    if (FileManager.hasDriveOwner ||
+        FileManager.isNoteStorePath(path) ||
+        path.replaceAll(r'\', '/').split('/').contains('..')) {
+      throw const FileSystemException(
+        'Private local storage is not a Nextcloud target',
+      );
+    }
+  }
+
   @override
   bool areRemoteFilesEqual(WebDavFile a, WebDavFile b) => a.path == b.path;
 
@@ -32,17 +44,14 @@ class const SaberSyncInterface()
 
   @override
   Future<List<SaberSyncFile>> findLocalChanges() async {
+    if (FileManager.hasDriveOwner) return const [];
     for (var tries = 0; tries < 10 && remoteFiles.isEmpty; ++tries) {
       // Wait for [findRemoteChanges] to populate [remoteFiles]
       await Future.delayed(const Duration(milliseconds: 200));
     }
 
     final syncFiles = <SaberSyncFile>[];
-    await for (final localFile in FileManager.getRootDirectory().list(
-      recursive: true,
-    )) {
-      if (localFile is! File) continue;
-
+    await for (final localFile in FileManager.nextcloudFiles()) {
       final syncFile = await getSyncFileFromLocalFile(localFile);
 
       final bestFile = await getBestFile(
@@ -63,6 +72,7 @@ class const SaberSyncInterface()
 
   @override
   Future<List<SaberSyncFile>> findRemoteChanges() async {
+    if (FileManager.hasDriveOwner) return const [];
     final client = SaberSyncInterface.client;
     if (client == null) return const [];
 
@@ -140,6 +150,7 @@ class const SaberSyncInterface()
         .replaceAll(Platform.pathSeparator, '/');
 
     assert(relativePath.startsWith('/'));
+    _checkPath(relativePath);
     final encryptedName = await encryptPath(client, relativePath);
     final remotePath =
         '${FileManager.appRootDirectoryPrefix}/'
@@ -160,6 +171,7 @@ class const SaberSyncInterface()
     final relativeLocalPath = await decryptPath(client!, remoteFile.path.path);
     if (relativeLocalPath == null)
       throw Exception('Decryption failed for ${remoteFile.path.path}');
+    _checkPath(relativeLocalPath);
     final localFile = FileManager.getFile(relativeLocalPath);
 
     return SaberSyncFile(remoteFile: remoteFile, localFile: localFile);
@@ -167,6 +179,7 @@ class const SaberSyncInterface()
 
   @override
   Future<Uint8List> downloadRemoteFile(SaberSyncFile file) async {
+    _checkPath(file.relativeLocalPath);
     if (file.localFile.path.endsWith(NextcloudClientExtension.configFileName)) {
       // Config file changed
       try {
@@ -197,6 +210,7 @@ class const SaberSyncInterface()
     Uint8List encryptedBytes, {
     @visibleForTesting bool awaitWrite = false,
   }) async {
+    _checkPath(file.relativeLocalPath);
     if (file.localFile.path == NextcloudClientExtension.configFileName) {
       // Config file changed, already handled in [downloadRemoteFile]
       return;
@@ -247,6 +261,7 @@ class const SaberSyncInterface()
 
   @override
   Future<Uint8List> readLocalFile(SaberSyncFile file) async {
+    _checkPath(file.relativeLocalPath);
     final decryptedBytes = file.localFile.existsSync()
         ? await file.localFile.readAsBytes()
         : Uint8List(0);
@@ -286,6 +301,7 @@ class const SaberSyncInterface()
     // ignore: avoid_renaming_method_parameters
     Uint8List encryptedBytes,
   ) async {
+    _checkPath(file.relativeLocalPath);
     DateTime lastModified;
     try {
       lastModified = file.localFile.lastModifiedSync();
@@ -590,7 +606,10 @@ class SaberSyncFile extends AbstractSyncFile<File, WebDavFile> {
 
 extension SaberSyncerComponent on SyncerComponent {
   Future<bool> enqueueRel(String relativeFilePath) async {
-    if (!stows.loggedIn) return false;
+    if (!stows.loggedIn ||
+        FileManager.hasDriveOwner ||
+        FileManager.isNoteStorePath(relativeFilePath))
+      return false;
 
     final syncFile = await SaberSyncFile.relative(relativeFilePath);
     return enqueue(syncFile: syncFile);

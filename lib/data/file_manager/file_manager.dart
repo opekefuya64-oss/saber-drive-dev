@@ -191,7 +191,7 @@ class FileManager {
           // The path may or may not be relative,
           // so remove the root directory path to make sure it's relative.
           .replaceFirst(documentsDirectory, '');
-      if (_isNoteStorePath(path)) return;
+      if (isNoteStorePath(path)) return;
       broadcastFileWrite(type, path);
     });
   }
@@ -252,9 +252,29 @@ class FileManager {
 
   static Directory getRootDirectory() => Directory(documentsDirectory);
 
-  static bool _isNoteStorePath(String path) =>
-      path == '/${NoteFileGroupStore.storageName}' ||
-      path.startsWith('/${NoteFileGroupStore.storageName}/');
+  /// Applies to relative paths as well as absolute file watcher events.
+  static bool isNoteStorePath(String path) => path
+      .replaceAll(r'\', '/')
+      .toLowerCase()
+      .split('/')
+      .contains(NoteFileGroupStore.storageName);
+
+  static bool get hasDriveOwner =>
+      File(p.join(noteGroups.directory.path, 'drive-owner')).existsSync();
+
+  /// Never descend into the version store, including through an alias.
+  static Stream<File> nextcloudFiles() async* {
+    if (hasDriveOwner) return;
+    final pending = [getRootDirectory()];
+    while (pending.isNotEmpty) {
+      await for (final entry in pending.removeLast().list(followLinks: false)) {
+        if (isNoteStorePath(entry.path.substring(documentsDirectory.length)))
+          continue;
+        if (entry is Directory) pending.add(entry);
+        if (entry is File) yield entry;
+      }
+    }
+  }
 
   static Future<NoteSnapshot> commitLocalNote(
     String path,
@@ -709,7 +729,7 @@ class FileManager {
         .list()
         .map((FileSystemEntity entity) {
           final filePath = entity.path.substring(documentsDirectory.length);
-          if (_isNoteStorePath(filePath.replaceAll(r'\', '/'))) return null;
+          if (isNoteStorePath(filePath)) return null;
 
           // directories don't need any further processing
           if (entity is Directory) return filePath;

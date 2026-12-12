@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:google_sign_in/google_sign_in.dart';
-import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:saber/data/drive/drive_api.dart';
@@ -94,7 +93,7 @@ class _DriveLabPageState extends State<DriveLabPage> {
     if (id == null || !await _authorization.hasDriveAccess() || !mounted)
       return;
     _access = true;
-    final api = DriveApi(http.Client(), _authorization.tokenProvider());
+    final api = DriveApi.authenticated(_authorization.tokenProvider());
     _api = api;
     _lab = DriveLab(directory: _storage!, accountId: id, api: api);
     final queued = QueuedDriveSample(_storage!, id);
