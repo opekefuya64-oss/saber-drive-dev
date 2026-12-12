@@ -1,8 +1,11 @@
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:bson/bson.dart';
+import 'package:flutter_svg/flutter_svg.dart' show vg, SvgFileLoader;
+import 'package:pdfrx/pdfrx.dart';
 import 'package:saber/data/editor/editor_core_info.dart';
 import 'package:saber/data/note_storage/note_file_group_store.dart';
 
@@ -114,6 +117,66 @@ class SnapshotDocument {
         editor.dispose();
       }
       if (i % 8 == 0) await Future<void>.delayed(Duration.zero);
+    }
+  }
+
+  /// Open each distinct backing asset once during restore. Validate every
+  /// referenced PDF page and image header before publishing a local note.
+  Future<void> validateAssets() async {
+    final checked = <int, String>{};
+    final pageCounts = <int, int>{};
+    for (final raw in pages) {
+      final page = raw as Map;
+      for (final image in [
+        if (page['b'] != null) page['b'],
+        ...?page['i'] as List?,
+      ]) {
+        final n = image['a'] as int;
+        final ext = image['e'] as String? ?? '.jpg';
+        if (checked[n] != null && checked[n] != ext) {
+          throw const FormatException('Conflicting asset formats');
+        }
+        if (checked[n] == null) {
+          final path = assets[n];
+          switch (ext) {
+            case '.pdf':
+              await pdfrxFlutterInitialize(
+                processWidePdfiumGate: Platform.isAndroid,
+              );
+              // PDFium can report page count without eagerly measuring every
+              // page of a 300-page scanned handout during recovery.
+              final doc = await PdfDocument.openFile(
+                path,
+                useProgressiveLoading: true,
+              );
+              try {
+                pageCounts[n] = doc.pages.length;
+              } finally {
+                await doc.dispose();
+              }
+            case '.svg':
+              final picture = await vg.loadPicture(
+                SvgFileLoader(File(path)),
+                null,
+              );
+              picture.picture.dispose();
+              if (picture.size.isEmpty)
+                throw const FormatException('Empty SVG');
+            default:
+              final buffer = await ui.ImmutableBuffer.fromFilePath(path);
+              try {
+                final descriptor = await ui.ImageDescriptor.encoded(buffer);
+                descriptor.dispose();
+              } finally {
+                buffer.dispose();
+              }
+          }
+          checked[n] = ext;
+        }
+        if (ext == '.pdf' && (image['pdfi'] as int) >= pageCounts[n]!) {
+          throw const FormatException('Missing PDF page');
+        }
+      }
     }
   }
 }

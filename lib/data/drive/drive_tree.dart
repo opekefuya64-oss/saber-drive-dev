@@ -39,7 +39,8 @@ abstract final class NotePath {
   }
 
   static List<String> parts(String path) {
-    if (!path.startsWith('/') ||
+    if (path.toLowerCase().contains('/_whiteboard') ||
+        !path.startsWith('/') ||
         path.length > 1500 ||
         p.posix.normalize(path) != path) {
       throw const FormatException('Unsafe note path');
@@ -76,7 +77,10 @@ class DriveTree {
   final DriveSpace space;
   final void Function() check;
 
-  Future<DriveRoots> roots({required bool create}) async {
+  Future<DriveRoots> roots({
+    required bool create,
+    bool allowMissingPdf = false,
+  }) async {
     final sample = space == DriveSpace.sample;
     final parent = sample
         ? await _folder(
@@ -98,12 +102,19 @@ class DriveTree {
       sample ? 'source' : 'personalSource',
       create: create,
     );
-    final pdf = await _folder(
-      root,
-      'PDF',
-      sample ? 'pdf' : 'personalPdf',
-      create: create,
-    );
+    final String pdf;
+    try {
+      pdf = await _folder(
+        root,
+        'PDF',
+        sample ? 'pdf' : 'personalPdf',
+        create: create,
+      );
+    } on DriveFailure catch (error) {
+      if (!allowMissingPdf || create || error.code != .conflict) rethrow;
+      // Source remains recoverable if the separate reading folder is lost.
+      return (root: root, source: source, pdf: '');
+    }
     return (root: root, source: source, pdf: pdf);
   }
 

@@ -6,6 +6,8 @@ import 'package:saber/data/note_storage/note_file_group_store.dart';
 import 'package:sqlite3/sqlite3.dart';
 import 'package:uuid/uuid.dart';
 
+part 'drive_catalog_index.dart';
+
 typedef NoteLibrary = ({String account, String library});
 
 enum NoteOutput { source, pdf }
@@ -131,7 +133,22 @@ class NoteMetadataIndex {
           );
           PRAGMA user_version = 2;
         """);
+        continue catalog;
+      catalog:
       case 2:
+        _db.execute("""
+          ALTER TABLE notes ADD COLUMN source_issue TEXT;
+          ALTER TABLE notes ADD COLUMN pdf_issue TEXT;
+          CREATE TABLE restores(
+            account TEXT NOT NULL, library TEXT NOT NULL, note_id TEXT NOT NULL,
+            store_id TEXT NOT NULL, ticket TEXT NOT NULL,
+            state TEXT NOT NULL, lease_until INTEGER NOT NULL,
+            last_error TEXT, PRIMARY KEY(account,library,note_id),
+            FOREIGN KEY(account,library,note_id) REFERENCES notes(account,library,id)
+          );
+          PRAGMA user_version = 3;
+        """);
+      case 3:
         return;
       default:
         throw StateError('Unsupported note index schema version');
@@ -281,7 +298,7 @@ class NoteMetadataIndex {
         snapshot.version,
         snapshot.digest,
         encoded,
-        now,
+        if (previous == snapshot.version) current['accessed_at'] else now,
         snapshot.committedAt,
         ...libraryKey,
         id,

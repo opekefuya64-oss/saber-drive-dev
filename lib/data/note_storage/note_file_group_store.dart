@@ -7,6 +7,8 @@ import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import 'package:uuid/uuid.dart';
 
+part 'note_group_restore.dart';
+
 typedef NotePart = ({File? file, List<int>? bytes});
 typedef SnapshotPart = ({String digest, int length});
 
@@ -43,7 +45,9 @@ class NoteSnapshot {
   final int committedAt;
   final List<SnapshotPart> members;
 
-  String get digest => sha256
+  String get digest => groupDigest(members);
+
+  static String groupDigest(List<SnapshotPart> members) => sha256
       .convert(utf8.encode(jsonEncode(members.map(_partJson).toList())))
       .toString();
 
@@ -238,6 +242,14 @@ class NoteFileGroupStore {
       committedAt: DateTime.now().millisecondsSinceEpoch,
       members: members,
     );
+    return _publish(next, previous);
+  });
+
+  Future<NoteSnapshot> _publish(
+    NoteSnapshot next,
+    NoteSnapshot? previous,
+  ) async {
+    final path = next.path;
     await _writeJson(_pending(path), next);
     await afterStage?.call(.prepared);
     await _project(next, obsolete: previous);
@@ -245,7 +257,7 @@ class NoteFileGroupStore {
     await afterStage?.call(.indexed);
     await _pending(path).delete();
     return next;
-  });
+  }
 
   Future<NoteSnapshot?> _recover(String path) async {
     final log = _pending(path);
@@ -313,6 +325,9 @@ class NoteFileGroupStore {
       final target = _projection(snapshot.path, index);
       final part = snapshot.members[index];
       if (!await _matches(target, part)) {
+        if (obsolete == null && target.existsSync()) {
+          throw const FileSystemException('New note destination changed');
+        }
         await _publishFile(_blob(part.digest), target, part);
       }
       await afterStage?.call(index == 0 ? .body : .attachment);

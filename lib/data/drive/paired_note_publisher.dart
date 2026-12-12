@@ -1,5 +1,4 @@
 import 'dart:io';
-import 'dart:isolate';
 import 'dart:math';
 
 import 'package:path/path.dart' as p;
@@ -360,7 +359,7 @@ class _Publication {
         await scratch.delete(recursive: true);
       }
     }
-    final hash = await _fingerprint(staged.path);
+    final hash = await DriveFingerprint.ofFile(staged.path);
     if (hash.size == 0 ||
         (state['sha256'] != null &&
             state['sha256'] != hash.sha256Hex &&
@@ -377,8 +376,4 @@ class _Publication {
     });
     persist();
   }
-
-  // This closure must not share the publisher's SQLite handle.
-  static Future<DriveFingerprint> _fingerprint(String path) =>
-      Isolate.run(() => DriveFingerprint.read(File(path).openRead()));
 }

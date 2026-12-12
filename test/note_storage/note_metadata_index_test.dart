@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:saber/data/note_storage/local_note_index.dart';
 import 'package:saber/data/note_storage/note_file_group_store.dart';
 import 'package:saber/data/note_storage/note_metadata_index.dart';
+import 'package:sqlite3/sqlite3.dart';
 
 const library = (account: 'test-account', library: 'study');
 const other = (account: 'another-account', library: 'study');
@@ -31,6 +32,33 @@ void main() {
   tearDown(() async {
     index.close();
     await directory.delete(recursive: true);
+  });
+
+  test('upgrade a populated v2 index without losing a pending generation', () {
+    final id = index.record(
+      library,
+      snapshot(1),
+      now: 100,
+      enqueueSource: true,
+    );
+    index.setPinned(library, id, pinned: true);
+    index.close();
+    final previous = sqlite3.open(database.path);
+    try {
+      previous.execute('''
+          DROP TABLE restores;
+          ALTER TABLE notes DROP COLUMN source_issue;
+          ALTER TABLE notes DROP COLUMN pdf_issue;
+          PRAGMA user_version=2;
+      ''');
+    } finally {
+      previous.close();
+    }
+    index = NoteMetadataIndex(database);
+    expect(index.readNote(library, id)?['keep_offline'], 1);
+    expect(index.readNote(library, id)?['source_issue'], isNull);
+    expect(index.queue(library).single['wanted'], 1);
+    expect(index.restores(library), isEmpty);
   });
 
   test(

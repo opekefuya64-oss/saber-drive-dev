@@ -192,7 +192,7 @@ class DriveLab {
     }
     final operation = pending['operation'] as String;
     await _writeSample(operation);
-    final expected = await DriveFingerprint.read(_sample.openRead());
+    final expected = await DriveFingerprint.ofFile(_sample.path);
 
     Future<DriveFile?> reconcile() async {
       final current = await _api.metadata(id);

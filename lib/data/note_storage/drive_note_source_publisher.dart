@@ -83,7 +83,7 @@ class DriveNoteSourcePublisher {
     final archive = File(p.join(work.path, 'source.sba'));
     try {
       await writeSnapshotSba(store, claim.snapshot, archive);
-      final fingerprint = await DriveFingerprint.read(archive.openRead());
+      final fingerprint = await DriveFingerprint.ofFile(archive.path);
       if (state['hash'] case final String hash
           when hash != fingerprint.sha256Hex) {
         throw const DriveFailure(

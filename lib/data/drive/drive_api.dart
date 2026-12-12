@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math';
 
 import 'package:crypto/crypto.dart';
@@ -82,6 +83,9 @@ class DriveFingerprint {
   final int size;
   final String sha256Hex;
   final String md5Hex;
+
+  static Future<DriveFingerprint> ofFile(String path) =>
+      Isolate.run(() => DriveFingerprint.read(File(path).openRead()));
 
   static Future<DriveFingerprint> read(Stream<List<int>> bytes) async {
     final shaResult = _DigestSink();
@@ -596,12 +600,9 @@ class DriveApi {
         throw _failed(operation, response.statusCode);
       }
       final output = await part.open(mode: FileMode.writeOnly);
-      late final DriveFingerprint result;
       try {
         // Await each disk write so a fast connection cannot buffer the file.
-        final content = response.stream.timeout(_timeout).asyncMap((
-          chunk,
-        ) async {
+        await for (final chunk in response.stream.timeout(_timeout)) {
           check();
           received += chunk.length;
           if (received > total) {
@@ -609,13 +610,14 @@ class DriveApi {
           }
           await output.writeFrom(chunk);
           progress?.call(received, total);
-          return chunk;
-        });
-        result = await DriveFingerprint.read(content);
+        }
         await output.flush();
       } finally {
         await output.close();
       }
+      check();
+      // Verify the actual staged bytes off the UI isolate.
+      final result = await DriveFingerprint.ofFile(part.path);
       check();
       if (!result.matches(expected)) {
         throw const DriveFailure(DriveFailureCode.integrity, operation);
