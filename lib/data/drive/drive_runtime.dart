@@ -1,0 +1,295 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+import 'package:saber/components/canvas/pencil_shader.dart';
+import 'package:saber/data/drive/drive_api.dart';
+import 'package:saber/data/drive/drive_authorization.dart';
+import 'package:saber/data/drive/drive_tree.dart';
+import 'package:saber/data/drive/drive_workspace.dart';
+import 'package:saber/data/drive/queued_drive_sample.dart';
+import 'package:saber/data/file_manager/file_manager.dart';
+import 'package:saber/data/flavor_config.dart';
+import 'package:saber/data/note_storage/note_file_group_store.dart';
+import 'package:saber/data/prefs.dart';
+import 'package:saber/data/tools/stroke_properties.dart';
+
+const drivePublishTask = 'saber-drive-pair';
+typedef ScheduleDrive = Future<void> Function(
+  DriveWorkspace space,
+  Duration after,
+);
+
+/// Coordinates one signed-in account. No interactive auth is requested from
+/// startup, background work or save callbacks. Tokens stay in the Google SDK.
+class DriveRuntime {
+  new _(this.support, this.identity, this.workspace);
+
+  final Directory support;
+  final String identity;
+  final DriveWorkspace workspace;
+  final changes = ValueNotifier(0);
+  Timer? _timer;
+  StreamSubscription<List<ConnectivityResult>>? _network;
+  var _stopped = false, _running = false;
+  String? issue;
+
+  static final _auth = DriveAuthorization.instance;
+  static ScheduleDrive? schedule;
+  static DriveRuntime? current;
+  static Future<void>? _resuming;
+  bool get _active =>
+      !_stopped &&
+      _auth.storageIdentity == identity &&
+      workspace.active &&
+      (workspace.space == .sample || FileManager.useLocalNoteGroups);
+
+  static Future<DriveRuntime> attach(Directory support, String identity) async {
+    if (_auth.storageIdentity != identity)
+      throw const DriveFailure(
+        DriveFailureCode.authorization,
+        'Account changed',
+      );
+    final old = current;
+    if (old != null && old.identity == identity && !old._stopped) return old;
+    disconnect();
+    final space = personalDriveAccepted
+        ? DriveWorkspace.personal(support, identity, FileManager.noteGroups)
+        : DriveWorkspace.sample(support, identity);
+    await space.prepare();
+    if (_auth.storageIdentity != identity) {
+      throw const DriveFailure(
+        DriveFailureCode.authorization,
+        'Account changed',
+      );
+    }
+    final session = DriveRuntime._(support, identity, space);
+    current = session;
+    if (personalDriveAccepted) FileManager.onDriveCommit = session._onCommit;
+    session._network = Connectivity().onConnectivityChanged.listen(
+      (links) {
+        if (space.options.allows(links)) unawaited(session.arm());
+      },
+      onError: (_) {
+        session._notify('network');
+      },
+    );
+    await session.replay();
+    return session;
+  }
+
+  static void disconnect() {
+    final old = current;
+    current = null;
+    FileManager.onDriveCommit = null;
+    old?._stop();
+  }
+
+  void _stop() {
+    _stopped = true;
+    _timer?.cancel();
+    unawaited(_network?.cancel());
+  }
+
+  static Future<void> resume() {
+    if (!Platform.isAndroid) return Future.value();
+    return _resuming ??= _restore().whenComplete(() => _resuming = null);
+  }
+
+  static Future<void> _restore() async {
+    try {
+      final active = await QueuedDriveSample.activeAccount();
+      if (active == null) return;
+      if (current case final session?
+          when session.workspace.library.account == active) {
+        await session.replay();
+        return;
+      }
+      final restored = await _silentSession(active);
+      if (restored != null) await attach(restored.$1, restored.$2);
+    } on Exception {
+      // A foreground sign-in can renew a grant. Never log auth details.
+      current?._notify('authorization');
+    }
+  }
+
+  static Future<(Directory, String)?> _silentSession(String account) async {
+    if (await QueuedDriveSample.activeAccount() != account) return null;
+    final support = Directory(
+      p.join((await getApplicationSupportDirectory()).path, 'drive-phase-1'),
+    );
+    final clientId = await File(p.join(support.path, 'web-client-id'))
+        .readAsString();
+    await _auth.configure(clientId.trim());
+    await _auth.restore();
+    final id = _auth.storageIdentity;
+    if (id == null ||
+        QueuedDriveSample.identityHash(id) != account ||
+        !await _auth.hasDriveAccess() ||
+        await QueuedDriveSample.activeAccount() != account)
+      return null;
+    return (support, id);
+  }
+
+  static Future<bool> runWorker(Map<String, dynamic>? data) async {
+    final account = data?['account'];
+    if (account is! String ||
+        data?['space'] !=
+            (personalDriveAccepted
+                ? DriveSpace.personal.key
+                : DriveSpace.sample.key))
+      return true;
+    DriveApi? api;
+    try {
+      final session = await _silentSession(account);
+      if (session == null) return true;
+      FlavorConfig.setupFromEnvironment();
+      StrokeOptionsExtension.setDefaults();
+      if (personalDriveAccepted) {
+        await Future.wait([
+          stows.username.waitUntilRead(),
+          stows.ncPassword.waitUntilRead(),
+          stows.encPassword.waitUntilRead(),
+          stows.customDataDir.waitUntilRead(),
+        ]);
+        await FileManager.init(shouldWatchRootDirectory: false);
+        if (!FileManager.useLocalNoteGroups) return true;
+      }
+      final space = personalDriveAccepted
+          ? DriveWorkspace.personal(
+              session.$1,
+              session.$2,
+              FileManager.noteGroups,
+            )
+          : DriveWorkspace.sample(session.$1, session.$2);
+      if (!space.active || !space.options.automatic) return true;
+      if (!space.options.allows(await Connectivity().checkConnectivity()))
+        return false;
+      if (space.options.pdf) await _shader();
+      final run = DriveRuntime._(session.$1, session.$2, space);
+      api = run.client();
+      await space.prepare();
+      await space.replay();
+      final pending = await space.pump(api, allowed: () => run._active);
+      return !pending;
+    } on DriveFailure catch (failure) {
+      return failure.code != .network;
+    } on Exception {
+      return false;
+    } finally {
+      api?.close();
+    }
+  }
+
+  static Future<void>? _shaderLoaded;
+  static Future<void> _shader() => _shaderLoaded ??= PencilShader.init();
+
+  DriveApi client() {
+    final credentials = _auth.tokenProvider();
+    return DriveApi(http.Client(), ({rejectedToken}) async {
+      if (!_active)
+        throw const DriveFailure(
+          DriveFailureCode.authorization,
+          'Account changed',
+        );
+      if (!workspace.options.allows(await Connectivity().checkConnectivity())) {
+        throw const DriveFailure(DriveFailureCode.network, 'Network policy');
+      }
+      final token = await credentials(rejectedToken: rejectedToken);
+      if (!_active)
+        throw const DriveFailure(
+          DriveFailureCode.authorization,
+          'Account changed',
+        );
+      return token;
+    });
+  }
+
+  Future<void> _onCommit(
+    NoteSnapshot snapshot, {
+    required bool created,
+    required bool urgent,
+  }) async {
+    if (!_active) return;
+    final enrolled = await workspace.editorCommit(
+      snapshot,
+      created: created,
+      urgent: urgent,
+    );
+    if (enrolled) unawaited(arm());
+  }
+
+  Future<void> replay() async {
+    if (!_active) return;
+    try {
+      await workspace.replay();
+      await arm();
+    } on Exception {
+      _notify('storage');
+    }
+  }
+
+  void _notify([String? problem]) {
+    if (_stopped) return;
+    issue = problem;
+    changes.value++;
+  }
+
+  Future<void> arm({bool background = true}) async {
+    _timer?.cancel();
+    if (!_active || !workspace.options.automatic) return;
+    try {
+      final status = await workspace.status();
+      final due = status.due;
+      if (!_active || due == null || !workspace.options.automatic) return;
+      final delay = Duration(
+        milliseconds: due - DateTime.now().millisecondsSinceEpoch,
+      );
+      final after = delay.isNegative ? Duration.zero : delay;
+      _timer?.cancel();
+      _timer = Timer(after, () => unawaited(sync()));
+      if (background) await schedule?.call(workspace, after);
+    } on Exception {
+      _notify('schedule');
+    }
+  }
+
+  Future<void> sync({bool manual = false}) async {
+    if (_running || !_active || (!manual && !workspace.options.automatic))
+      return;
+    _running = true;
+    _timer?.cancel();
+    DriveApi? api;
+    try {
+      if (manual) {
+        await workspace.replay();
+        await workspace.requestNow();
+      }
+      if (!workspace.options.allows(await Connectivity().checkConnectivity())) {
+        _notify('network');
+        if (workspace.options.automatic)
+          await schedule?.call(workspace, Duration.zero);
+        return;
+      }
+      api = client();
+      final pending = await workspace.pump(
+        api,
+        allowed: () => _active,
+        manual: manual,
+      );
+      _notify();
+      if (pending) await arm();
+    } on DriveFailure catch (error) {
+      _notify(error.code.name);
+    } on Exception {
+      _notify('interrupted');
+    } finally {
+      _running = false;
+      api?.close();
+    }
+  }
+}

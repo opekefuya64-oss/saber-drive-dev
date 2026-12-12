@@ -37,6 +37,12 @@ class FileManager {
 
   static final fileWriteStream = StreamController<FileOperation>.broadcast();
   static final noteCommitStream = StreamController<NoteSnapshot>.broadcast();
+  static Future<void> Function(
+    NoteSnapshot snapshot, {
+    required bool created,
+    required bool urgent,
+  })?
+  onDriveCommit;
 
   static NoteFileGroupStore get noteGroups =>
       NoteFileGroupStore(getRootDirectory());
@@ -262,16 +268,25 @@ class FileManager {
       members,
       expected: previous,
     );
-    await _recordLocalSnapshot(committed);
+    await _recordLocalSnapshot(
+      committed,
+      created:
+          previous == null &&
+          !getFile(path + Editor.extensionOldJson).existsSync(),
+    );
     await _saveFileAsRecentlyAccessed(filePath);
     broadcastFileWrite(.write, filePath);
     if (previous?.version != committed.version) noteCommitStream.add(committed);
     return committed;
   }
 
-  static Future<void> _recordLocalSnapshot(NoteSnapshot snapshot) async {
+  static Future<void> _recordLocalSnapshot(
+    NoteSnapshot snapshot, {
+    bool created = false,
+  }) async {
     try {
       await recordLocalSnapshot(noteIndexFile(noteGroups), snapshot);
+      await onDriveCommit?.call(snapshot, created: created, urgent: false);
     } on Exception catch (error, stack) {
       log.severe('Unable to index a committed note group', error, stack);
     }
@@ -297,6 +312,7 @@ class FileManager {
       final snapshot = await store.open(path);
       if (snapshot == null) return;
       await recordLocalSnapshot(noteIndexFile(store), snapshot, urgent: true);
+      await onDriveCommit?.call(snapshot, created: false, urgent: true);
     } on Exception catch (error, stack) {
       log.severe('Unable to prioritize the local note outbox', error, stack);
     }

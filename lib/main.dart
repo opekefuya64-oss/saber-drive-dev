@@ -16,6 +16,8 @@ import 'package:pdfrx/pdfrx.dart';
 import 'package:printing/printing.dart';
 import 'package:saber/components/canvas/pencil_shader.dart';
 import 'package:saber/components/theming/dynamic_material_app.dart';
+import 'package:saber/data/drive/drive_runtime.dart';
+import 'package:saber/data/drive/drive_workspace.dart';
 import 'package:saber/data/drive/queued_drive_sample.dart';
 import 'package:saber/data/file_manager/file_manager.dart';
 import 'package:saber/data/flavor_config.dart';
@@ -123,6 +125,7 @@ Future<void> appRunner(List<String> args) async {
   });
 
   HttpOverrides.global = NcHttpOverrides();
+  DriveRuntime.schedule = _scheduleDrive;
   runApp(SentryWidget(child: TranslationProvider(child: const App())));
   unawaited(FileManager.reconcileLocalIndex());
   unawaited(_replayQueuedDriveSample());
@@ -200,6 +203,7 @@ void setupBackgroundSync() {
 @pragma('vm:entry-point')
 void doBackgroundSync() {
   Workmanager().executeTask((task, input) async {
+    if (task == drivePublishTask) return DriveRuntime.runWorker(input);
     if (task == driveQueueTestTask) return runQueuedDriveSampleWorker(input);
     FlavorConfig.setupFromEnvironment();
     StrokeOptionsExtension.setDefaults();
@@ -237,6 +241,28 @@ void doBackgroundSync() {
   });
 }
 
+Future<void> _scheduleDrive(DriveWorkspace workspace, Duration after) async {
+  if (!Platform.isAndroid) return;
+  final work = Workmanager();
+  await work.initialize(doBackgroundSync);
+  await work.registerOneOffTask(
+    '$drivePublishTask-${workspace.library.account}-${workspace.space.key}',
+    drivePublishTask,
+    inputData: {
+      'account': workspace.library.account,
+      'space': workspace.space.key,
+    },
+    initialDelay: after,
+    constraints: Constraints(
+      networkType: workspace.options.wifiOnly
+          ? NetworkType.unmetered
+          : NetworkType.connected,
+      requiresStorageNotLow: true,
+    ),
+    existingWorkPolicy: ExistingWorkPolicy.keep,
+  );
+}
+
 Future<void> scheduleQueuedDriveSample(String account) async {
   if (!Platform.isAndroid) return;
   final work = Workmanager();
@@ -253,6 +279,7 @@ Future<void> scheduleQueuedDriveSample(String account) async {
 
 Future<void> _replayQueuedDriveSample() async {
   if (!Platform.isAndroid) return;
+  unawaited(DriveRuntime.resume());
   try {
     final account = await QueuedDriveSample.activeAccount();
     if (account != null) await scheduleQueuedDriveSample(account);

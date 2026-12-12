@@ -104,6 +104,7 @@ dependencies:
 
   worker_manager: ^7.0.1
   workmanager: ^0.10.7
+  connectivity_plus: 7.3.2
 
   archive: ^4.0.3
 

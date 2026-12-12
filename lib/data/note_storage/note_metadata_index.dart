@@ -382,6 +382,31 @@ class NoteMetadataIndex {
     [now, ..._library(library), noteId],
   );
 
+  /// A manual retry can follow new authorization or additional storage.
+  /// Do not override a server backoff, integrity error or uncertain commit.
+  void requestLibraryNow(NoteLibrary library, int now) => _db.execute(
+    '''
+    UPDATE jobs SET due=MIN(due,?),delay_ms=0
+    WHERE account=? AND library=? AND conflict=0 AND
+      (attempts=0 OR last_error IN ('authorization','storage','interrupted'))
+    ''',
+    [now, ..._library(library)],
+  );
+
+  void setPinned(
+    NoteLibrary library,
+    String id, {
+    required bool pinned,
+  }) => _db.execute(
+    'UPDATE notes SET keep_offline=? WHERE account=? AND library=? AND id=?',
+    [if (pinned) 1 else 0, ..._library(library), id],
+  );
+
+  void touch(NoteLibrary library, String id, int now) => _db.execute(
+    'UPDATE notes SET accessed_at=MAX(accessed_at,?) WHERE account=? AND library=? AND id=?',
+    [now, ..._library(library), id],
+  );
+
   int? nextWake(NoteLibrary library, {NoteOutput? output}) =>
       _db
               .select(

@@ -8,9 +8,12 @@ import 'package:path_provider/path_provider.dart';
 import 'package:saber/data/drive/drive_api.dart';
 import 'package:saber/data/drive/drive_authorization.dart';
 import 'package:saber/data/drive/drive_lab.dart';
+import 'package:saber/data/drive/drive_runtime.dart';
+import 'package:saber/data/drive/drive_workspace.dart';
 import 'package:saber/data/drive/queued_drive_sample.dart';
 import 'package:saber/data/editor/editor_core_info.dart';
 import 'package:saber/main.dart' show scheduleQueuedDriveSample;
+import 'package:saber/pages/home/drive_workspace_panel.dart';
 
 class DriveLabPage extends StatefulWidget {
   const new({super.key});
@@ -95,6 +98,7 @@ class _DriveLabPageState extends State<DriveLabPage> {
     _lab = DriveLab(directory: _storage!, accountId: id, api: api);
     final queued = QueuedDriveSample(_storage!, id);
     await queued.activate();
+    await DriveRuntime.attach(_storage!, id);
     if (mounted) {
       _queuedSample = queued;
       _requestSourceWake();
@@ -189,14 +193,15 @@ class _DriveLabPageState extends State<DriveLabPage> {
     final lab = _access ? _lab : null;
     final ready = !_busy && _storage != null;
     return Scaffold(
-      appBar: AppBar(title: const Text('Google Drive test')),
+      appBar: AppBar(title: const Text('Google Drive')),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          const Text(
-            'Uses Saber Drive Dev Tests and a generated sample. '
-            'Saber notes stay on this device.',
-          ),
+          if (!personalDriveAccepted)
+            const Text(
+              '开发验证只使用 Saber Drive Dev Tests 和程序生成的样本。'
+              '真实云端验收前，个人笔记不会自动上传。自动卸载已关闭。',
+            ),
           const SizedBox(height: 12),
           TextField(
             controller: _clientId,
@@ -209,6 +214,7 @@ class _DriveLabPageState extends State<DriveLabPage> {
             (true, false) => 'Connected · Drive permission needed',
             (true, true) => 'Connected · drive.file authorized',
           }),
+          if (_authorization.accountLabel case final label?) Text(label),
           if (_busy) const LinearProgressIndicator(),
           Wrap(
             spacing: 8,
@@ -238,6 +244,7 @@ class _DriveLabPageState extends State<DriveLabPage> {
               OutlinedButton(
                 onPressed: ready && account != null
                     ? () => _run('Sign out', () async {
+                        DriveRuntime.disconnect();
                         await _queuedSample?.deactivate();
                         await _authorization.signOut();
                         await _refresh();
@@ -291,6 +298,11 @@ class _DriveLabPageState extends State<DriveLabPage> {
               ],
             ],
           ),
+          if (DriveRuntime.current case final session? when _access)
+            DriveWorkspacePanel(
+              key: ValueKey(session.identity),
+              session: session,
+            ),
           const SizedBox(height: 12),
           for (final entry in _logs) SelectableText(entry),
         ],

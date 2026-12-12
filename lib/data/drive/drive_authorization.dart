@@ -14,6 +14,7 @@ class DriveAuthorization {
   GoogleSignInAccount? _account;
 
   String? get accountId => _account?.id;
+  String? get accountLabel => _account?.email;
   String? get storageIdentity =>
       _account == null ? null : '$_configuredId:${_account!.id}';
 
