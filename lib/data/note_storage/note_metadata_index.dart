@@ -519,13 +519,50 @@ class NoteMetadataIndex {
               .single['due']
           as int?;
 
+  /// Only the publisher can declare an unsent draft. A live/expired lease,
+  /// a legacy checkpoint or any unknown field keeps its original operation.
+  /// The caller holds BEGIN IMMEDIATE across selection and reassignment.
+  bool _releaseSupersededDraft(Row job) {
+    if (job['lease'] != null ||
+        job['active'] == null ||
+        job['active_snapshot'] == job['wanted_snapshot'] ||
+        (job['last_error'] != 'network' && job['last_error'] != 'foreground')) {
+      return false;
+    }
+    final state = jsonDecode(
+      job['checkpoint'] as String? ?? '{}',
+    ) as Map<String, dynamic>;
+    if (state['draft'] != true ||
+        !state.keys.every(const {'id', 'parent', 'draft'}.contains)) {
+      return false;
+    }
+    // Carry forward the preallocated ID. The new snapshot may have moved,
+    // so the publisher must resolve its parent and validate the base again.
+    state.remove('parent');
+    _db.execute(
+      '''
+      UPDATE jobs SET active=NULL,active_snapshot=NULL,operation=NULL,
+        checkpoint=?,due=MAX(due,first_requested+delay_ms)
+      WHERE $_jobKey
+      ''',
+      [
+        jsonEncode(state),
+        job['account'],
+        job['library'],
+        job['note_id'],
+        job['output'],
+      ],
+    );
+    return true;
+  }
+
   SyncClaim? claim(
     NoteLibrary library,
     int now, {
     NoteOutput? output,
     bool foreground = true,
   }) => _transaction(() {
-    final row = _db
+    Row? ready() => _db
         .select(
           '''
       SELECT * FROM jobs j WHERE account=? AND library=? AND conflict=0 AND due<=?
@@ -545,6 +582,12 @@ class NoteMetadataIndex {
           ],
         )
         .singleOrNull;
+    var row = ready();
+    // A newer edit may still be debouncing. Re-select so it cannot
+    // hold back another eligible note or output.
+    while (row != null && _releaseSupersededDraft(row)) {
+      row = ready();
+    }
     if (row == null) return null;
     final key = (
       library: library,

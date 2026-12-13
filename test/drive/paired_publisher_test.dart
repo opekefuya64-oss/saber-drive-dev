@@ -83,6 +83,87 @@ void main() {
     },
   );
 
+  test(
+    'offline before preparation only sends the latest pair on retry',
+    () async {
+      await f.save(imageMiB: 1);
+      cloud.offline = true;
+      await f.drain();
+      expect(cloud.sessions, 0);
+      expect(f.jobs.map((j) => j['last_error']), everyElement('network'));
+      await f.save();
+      await f.save();
+      f.reopen();
+      cloud.offline = false;
+      f.now += 1999;
+      expect(await f.run(), isFalse);
+      f.now++;
+      await f.drain();
+      // Include the debounce interval of the new edit after a failed attempt.
+      f.now += 4000;
+      await f.drain();
+      expect(f.value('local_version'), 3);
+      expect(f.value('source_version'), 3);
+      expect(f.value('pdf_version'), 3);
+      expect(f.jobs, isEmpty);
+      expect(cloud.commits, 2);
+      expect(cloud.sessions, 2);
+      expect(
+        cloud.managed.map((e) => e.tags['saberVersion']),
+        everyElement('3'),
+      );
+    },
+  );
+
+  test('new edits keep the server wait without sending a rejected preflight version', () async {
+    await f.save();
+    await f.drain();
+    final before = [cloud.source.id, cloud.pdf.id];
+    await f.save();
+    cloud.retrySeconds = 240;
+    await f.drain();
+    expect(cloud.commits, 2);
+    cloud.retrySeconds = null;
+    await f.save();
+    f.reopen();
+    f.index.requestLibraryNow(f.library, f.now);
+    f.now += 239999;
+    expect(await f.run(), isFalse);
+    f.now++;
+    await f.drain();
+    expect(cloud.commits, 4);
+    expect(cloud.patches, 2);
+    expect([cloud.source.id, cloud.pdf.id], before);
+    expect(f.value('source_version'), 3);
+    expect(f.value('pdf_version'), 3);
+    expect(f.jobs, isEmpty);
+  });
+
+  test(
+    'a partially sent source must be reconciled even after a new commit',
+    () async {
+      await f.save(imageMiB: 1);
+      cloud.loseChunk = true;
+      await f.run();
+      expect(cloud.commits, 0);
+      expect(cloud.sessions, 1);
+      await f.save();
+      f.reopen();
+      f.now += 2000;
+      await f.drain();
+      expect(cloud.probes, 1);
+      expect(f.value('source_version'), 1);
+      expect(cloud.source.tags['saberVersion'], '1');
+      f.now += 4000;
+      await f.drain();
+      expect(cloud.sessions, 3);
+      expect(cloud.commits, 3);
+      expect(cloud.source.tags['saberVersion'], '2');
+      expect(cloud.pdf.tags['saberVersion'], '2');
+      expect(f.jobs, isEmpty);
+    },
+  );
+
   test('move uses metadata PATCH without media re-upload', () async {
     await f.save();
     await f.drain();
@@ -180,6 +261,10 @@ void main() {
       await f.drain();
       expect(f.value('pdf_version'), 2);
       expect(f.jobs, isEmpty);
+      // Two sources were already committed. Only the latest unsent PDF
+      // should consume media bytes when the foreground surface returns.
+      expect(cloud.sessions, 3);
+      expect(cloud.commits, 3);
       expect(
         cloud.files.values.where((file) => file.name.endsWith('.pdf')),
         hasLength(1),

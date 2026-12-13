@@ -167,6 +167,108 @@ void main() {
     expect(index.claim(library, 13000)?.version, 2);
   });
 
+  test(
+    'released drafts reuse only the reserved id and retain the new delay',
+    () {
+      final id = index.record(
+        library,
+        snapshot(1),
+        now: 0,
+        enqueueSource: true,
+      );
+      final first = index.claim(library, 6000)!;
+      expect(
+        index.checkpoint(first, {
+          'draft': true,
+          'id': 'reserved',
+          'parent': 'first-folder',
+        }, 6020),
+        isTrue,
+      );
+      index.record(
+        library,
+        snapshot(2, path: '/renamed'),
+        now: 6100,
+        enqueueSource: true,
+        delay: const Duration(minutes: 3),
+      );
+      expect(index.fail(first, 6200, error: 'network'), isTrue);
+      index.close();
+      index = NoteMetadataIndex(database);
+      expect(index.claim(library, 8200), isNull);
+      expect(index.nextWake(library), 186100);
+      final draft = index.claim(library, 186100)!;
+      expect(draft.key.noteId, id);
+      expect(draft.version, 2);
+      expect(draft.snapshot.path, '/renamed');
+      expect(draft.operationId, isNot(first.operationId));
+      expect(draft.checkpoint, {'draft': true, 'id': 'reserved'});
+      expect(draft.attempts, 1);
+      expect(index.finish(first, remote, 186101), isFalse);
+      expect(index.readNote(library, id)?['source_version'], 0);
+      expect(index.finish(draft, remote, 186102), isTrue);
+      expect(index.readNote(library, id)?['source_version'], 2);
+    },
+  );
+
+  test('a waiting draft does not block another due output', () {
+    index.record(library, snapshot(1), now: 0, enqueueSource: true);
+    final first = index.claim(library, 6000)!;
+    expect(index.checkpoint(first, {'draft': true}, 6001), isTrue);
+    expect(index.fail(first, 6100, error: 'network'), isTrue);
+    index.record(
+      library,
+      snapshot(2),
+      now: 6200,
+      enqueueSource: true,
+      delay: const Duration(minutes: 3),
+    );
+    index.record(library, snapshot(2), now: 6201, enqueueReadingCopy: true);
+    final next = index.claim(library, 12201)!;
+    expect(next.key.output, NoteOutput.pdf);
+    expect(next.version, 2);
+    expect(index.finish(next, remote, 12202), isTrue);
+    expect(index.nextWake(library), 186200);
+  });
+
+  for (final extra in <Map<String, dynamic>>[
+    {'session': 'uncertain'},
+    {'finalSent': true},
+    {'metadataOnly': true},
+    {'sha256': 'completed-bytes'},
+    {'future-field': 1},
+    {'draft': false},
+  ]) {
+    test('never retarget a checkpoint with ${extra.keys.single}', () {
+      index.record(library, snapshot(1), now: 0, enqueueSource: true);
+      final first = index.claim(library, 6000)!;
+      final prior = {'draft': true, 'id': 'reserved', ...extra};
+      expect(index.checkpoint(first, prior, 6001), isTrue);
+      expect(index.fail(first, 6002, error: 'network'), isTrue);
+      index.record(library, snapshot(2), now: 6050, enqueueSource: true);
+      final after = index.claim(library, 30000)!;
+      expect(after.version, 1);
+      expect(after.operationId, first.operationId);
+      expect(after.checkpoint, prior);
+    });
+  }
+
+  test('lease expiry by itself cannot replace a prior draft', () {
+    index.record(library, snapshot(1), now: 0, enqueueSource: true);
+    final first = index.claim(library, 6000)!;
+    expect(index.checkpoint(first, {'draft': true}, 6001), isTrue);
+    expect(index.fail(first, 6002, error: 'network'), isTrue);
+    final active = index.claim(library, 8002)!;
+    index.record(library, snapshot(2), now: 8100, enqueueSource: true);
+    final current = index.claim(
+      library,
+      8002 + NoteMetadataIndex.leaseTime.inMilliseconds,
+    )!;
+    expect(current.version, 1);
+    expect(current.operationId, active.operationId);
+    expect(current.lease, isNot(active.lease));
+  });
+
   test('account data is partitioned and retry backoff survives restart', () {
     index.record(library, snapshot(1), now: 0, enqueueSource: true);
     final first = index.claim(library, 6000)!;

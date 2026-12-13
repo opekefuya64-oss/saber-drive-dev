@@ -104,6 +104,9 @@ class _Publication {
   );
 
   Future<RemoteNoteVersion> run() async {
+    // A released preflight can be superseded until any version-specific
+    // bytes or metadata mutation are ready. Never mark old sessions.
+    if (state.isEmpty && !staged.existsSync()) state['draft'] = true;
     persist();
     await owner.store.verify(claim.snapshot);
     final tree = DriveTree(
@@ -149,6 +152,7 @@ class _Publication {
       for (final key in ['size', 'sha256', 'md5']) {
         state[key] = prior![key];
       }
+      state.remove('draft');
       state['metadataOnly'] = true;
       persist();
       await api.relocate(
@@ -356,6 +360,9 @@ class _Publication {
             },
           );
         }
+        // Clear the marker durably before the first prepared file appears.
+        // A restart can now re-use it only with this exact operation.
+        state.remove('draft');
         persist();
         if (!staged.existsSync()) await temp.rename(staged.path);
       } finally {
@@ -372,6 +379,7 @@ class _Publication {
         'Staged bytes changed',
       );
     }
+    state.remove('draft');
     state.addAll({
       'sha256': hash.sha256Hex,
       'md5': hash.md5Hex,
