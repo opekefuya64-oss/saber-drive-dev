@@ -175,6 +175,8 @@ dev_dependencies:
     sdk: flutter
   integration_test:
     sdk: flutter
+  # Mock the OS boundary of the installed sign-in SDK in offline tests.
+  google_sign_in_platform_interface: 3.1.0
 
   # The "flutter_lints" package below contains a set of recommended lints to
   # encourage good coding practices. The lint set provided by the package is

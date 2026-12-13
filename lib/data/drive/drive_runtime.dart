@@ -46,7 +46,7 @@ class DriveRuntime {
   static DriveRuntime? current;
   static Future<void>? _resuming;
   static StreamSubscription<List<ConnectivityResult>>? _reconnect;
-  static int _sessionGeneration = 0;
+  static var _sessionGeneration = 0;
   bool get _active =>
       !_stopped &&
       _auth.storageIdentity == identity &&
