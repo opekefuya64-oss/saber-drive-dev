@@ -61,6 +61,13 @@ class _UsageDetails extends StatelessWidget {
             style: style.headlineSmall,
           ),
           const SizedBox(height: 12),
+          if (FileManager.hadIndexWarning) ...[
+            Text(
+              '本次运行曾遇到索引或同步队列异常。请保留本机文件，重新打开应用并核对版本。暂时不要依赖云端副本。',
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
+            ),
+            const SizedBox(height: 12),
+          ],
           for (final (label, size) in [
             ('笔记正文', stats.body),
             ('PDF 底稿及其他附件', stats.attachments),

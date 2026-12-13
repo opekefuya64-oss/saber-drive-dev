@@ -167,6 +167,13 @@ class EditorState extends State<Editor> {
   AppLifecycleListener? _saveLifecycle;
   var _leaving = false;
   var _disposing = false;
+  var _indexWarningShown = false;
+  ({String root, bool grouped})? _openedIn;
+  static ({String root, bool grouped}) get _activeLibrary => (
+    root: FileManager.documentsDirectory,
+    grouped: FileManager.useLocalNoteGroups,
+  );
+  bool get _sameLibrary => _openedIn == null || _openedIn == _activeLibrary;
   Timer? _watchServerTimer;
 
   // used to prevent accidentally drawing when pinch zooming
@@ -223,13 +230,17 @@ class EditorState extends State<Editor> {
       await saveToFile();
     }
     if (_disposing || !history.isCurrentStateSaved) return;
+    final library = _activeLibrary;
     final loaded = await EditorCoreInfo.loadFromFilePath(filePath);
     if (_disposing || !history.isCurrentStateSaved || _saveTask != null) {
       loaded.dispose();
       return;
     }
+    _openedIn = library;
     coreInfo = loaded;
-    unawaited(FileManager.noteOpened(filePath, loaded.committedSnapshot));
+    if (_sameLibrary) {
+      unawaited(FileManager.noteOpened(filePath, loaded.committedSnapshot));
+    }
     history = EditorHistory();
     if (coreInfo.readOnly) {
       log.info('Loaded file as read-only: ${coreInfo.readOnlyReason}');
@@ -1052,9 +1063,11 @@ class EditorState extends State<Editor> {
   Future<void> _drainSaves() async {
     try {
       while (true) {
+        if (!_sameLibrary) throw StateError('Local library changed');
         _renameTimer?.cancel();
         _renameRequested = false;
         await _renameFileNow();
+        if (!_sameLibrary) throw StateError('Local library changed');
 
         final filePath = coreInfo.filePath + Editor.extension;
         final captured = history.savepoint;
@@ -1102,7 +1115,13 @@ class EditorState extends State<Editor> {
         history.markSaved(captured);
         if (_saveChangedSince(captured)) continue;
 
-        if (mounted && !_disposing) {
+        if (mounted && !_disposing && _sameLibrary) {
+          if (!_indexWarningShown &&
+              FileManager.useLocalNoteGroups &&
+              FileManager.hadIndexWarning) {
+            _indexWarningShown = true;
+            _showSaveWarning(localCommitted: true);
+          }
           await _writePreview(filePath, captured);
           if (_saveChangedSince(captured)) continue;
         }
@@ -1112,8 +1131,26 @@ class EditorState extends State<Editor> {
     } catch (e, st) {
       log.severe('Failed to save file: $e', e, st);
       savingState.value = .waitingToSave;
+      _showSaveWarning(localCommitted: false);
       if (kDebugMode) rethrow;
     }
+  }
+
+  void _showSaveWarning({required bool localCommitted}) {
+    if (!mounted || _disposing) return;
+    final chinese = Localizations.localeOf(context).languageCode == 'zh';
+    final text = switch ((localCommitted, _sameLibrary, chinese)) {
+      (true, _, true) => '笔记已保存到本机，但索引或同步队列曾出现异常。请保留本机文件并核对同步状态。',
+      (true, _, false) => 'Saved locally. The index or sync queue had an error. Keep this copy and check sync status.',
+      (false, false, true) => '笔记库已切换。当前修改未保存，请先切回原来的笔记库。',
+      (false, false, false) =>
+        'Library changed. Return to the original library to save these edits.',
+      (false, true, true) => '修改未保存。请勿关闭应用。请检查剩余空间和笔记文件，再点保存重试。',
+      (false, true, false) => 'Unsaved changes. Keep the app open. Check storage and note files, then tap Save to retry.',
+    };
+    ScaffoldMessenger.maybeOf(context)
+      ?..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(text)));
   }
 
   bool _saveChangedSince(EditorSavepoint captured) =>
@@ -1141,7 +1178,10 @@ class EditorState extends State<Editor> {
       );
       try {
         final png = await thumbnail.toByteData(format: .png);
-        if (!_disposing && !_saveChangedSince(captured) && png != null) {
+        if (!_disposing &&
+            _sameLibrary &&
+            !_saveChangedSince(captured) &&
+            png != null) {
           await FileManager.writeFile(
             '$filePath.p',
             png.buffer.asUint8List(),
@@ -1824,7 +1864,7 @@ class EditorState extends State<Editor> {
           canPop: savingState == .saved,
           onPopInvokedWithResult: (didPop, result) {
             if (didPop) {
-              if (!_leaving) {
+              if (!_leaving && _sameLibrary) {
                 unawaited(
                   FileManager.requestLocalSyncOnExit(coreInfo.filePath),
                 );
@@ -1944,7 +1984,9 @@ class EditorState extends State<Editor> {
           if (history.savepoint.generation != generation) continue;
           return; // A failed save must keep the editor open.
         }
-        await FileManager.requestLocalSyncOnExit(coreInfo.filePath);
+        if (_sameLibrary) {
+          await FileManager.requestLocalSyncOnExit(coreInfo.filePath);
+        }
         if (!mounted || route?.isCurrent != true || Pen.currentStroke != null) {
           return;
         }

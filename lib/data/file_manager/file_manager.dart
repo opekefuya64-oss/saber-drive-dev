@@ -35,6 +35,24 @@ class FileManager {
   /// Realistically, this value never changes.
   static late String documentsDirectory;
 
+  // A secondary index error must not roll the editor back behind a published
+  // head. Retain a per-library warning for the rest of this session.
+  static final _indexWarnings = <String>{};
+  static bool get hadIndexWarning =>
+      _indexWarnings.contains(documentsDirectory);
+
+  static void _indexError(
+    NoteFileGroupStore store,
+    Object error,
+    StackTrace stack,
+  ) {
+    if (error is Error && error is! StateError) {
+      Error.throwWithStackTrace(error, stack);
+    }
+    _indexWarnings.add(store.root.path);
+    log.severe('Could not update note index or sync queue', error, stack);
+  }
+
   static final fileWriteStream = StreamController<FileOperation>.broadcast();
   static final noteCommitStream = StreamController<NoteSnapshot>.broadcast();
   static Future<void> Function(
@@ -302,7 +320,10 @@ class FileManager {
       expected: previous,
       enrollNewFor: created ? accountForNewNote?.call(store) : null,
     );
-    await _recordLocalSnapshot(committed, created: created);
+    await _recordLocalSnapshot(store, committed, created: created);
+    if (!useLocalNoteGroups || documentsDirectory != store.root.path) {
+      return committed;
+    }
     await _saveFileAsRecentlyAccessed(filePath);
     broadcastFileWrite(.write, filePath);
     if (previous?.version != committed.version) noteCommitStream.add(committed);
@@ -331,14 +352,17 @@ class FileManager {
   }
 
   static Future<void> _recordLocalSnapshot(
+    NoteFileGroupStore store,
     NoteSnapshot snapshot, {
     bool created = false,
+    bool urgent = false,
   }) async {
     try {
-      await recordLocalSnapshot(noteIndexFile(noteGroups), snapshot);
-      await onDriveCommit?.call(snapshot, created: created, urgent: false);
-    } on Exception catch (error, stack) {
-      log.severe('Unable to index a committed note group', error, stack);
+      await recordLocalSnapshot(noteIndexFile(store), snapshot, urgent: urgent);
+      if (!useLocalNoteGroups || documentsDirectory != store.root.path) return;
+      await onDriveCommit?.call(snapshot, created: created, urgent: urgent);
+    } catch (error, stack) {
+      _indexError(store, error, stack);
     }
   }
 
@@ -350,8 +374,8 @@ class FileManager {
       if (documentsDirectory == store.root.path) {
         await rebuildLocalIndex(store, paths);
       }
-    } on Exception catch (error, stack) {
-      log.severe('Unable to reconcile local note metadata', error, stack);
+    } catch (error, stack) {
+      _indexError(store, error, stack);
     }
   }
 
@@ -375,10 +399,9 @@ class FileManager {
     try {
       final snapshot = await store.open(path);
       if (snapshot == null) return;
-      await recordLocalSnapshot(noteIndexFile(store), snapshot, urgent: true);
-      await onDriveCommit?.call(snapshot, created: false, urgent: true);
-    } on Exception catch (error, stack) {
-      log.severe('Unable to prioritize the local note outbox', error, stack);
+      await _recordLocalSnapshot(store, snapshot, urgent: true);
+    } catch (error, stack) {
+      _indexError(store, error, stack);
     }
   }
 
@@ -548,22 +571,27 @@ class FileManager {
 
     final fromFile = getFile(fromPath);
     final toFile = getFile(toPath);
+    final store = noteGroups;
     await _createFileDirectory(toPath);
+    if (documentsDirectory != store.root.path) {
+      throw StateError('Local library changed');
+    }
     final managed =
         useLocalNoteGroups &&
         alsoMoveAssets &&
         !replaceExistingFile &&
         fromPath.endsWith(Editor.extension) &&
         toPath.endsWith(Editor.extension) &&
-        await noteGroups.move(
+        await store.move(
           fromPath.substring(0, fromPath.length - Editor.extension.length),
           toPath.substring(0, toPath.length - Editor.extension.length),
         );
     if (managed) {
-      final snapshot = await noteGroups.open(
+      final snapshot = await store.open(
         toPath.substring(0, toPath.length - Editor.extension.length),
       );
-      if (snapshot != null) await _recordLocalSnapshot(snapshot);
+      if (snapshot != null) await _recordLocalSnapshot(store, snapshot);
+      if (documentsDirectory != store.root.path) return toPath;
       final fromPreview = getFile('$fromPath.p');
       if (fromPreview.existsSync()) {
         await fromPreview.rename(getFile('$toPath.p').path);

@@ -129,6 +129,75 @@ void main() {
     }, timeout: const Timeout(Duration(seconds: 30)));
   }
 
+  for (final changeDuringCommit in [false, true]) {
+    testWidgets(
+      'switching libraries ${changeDuringCommit ? 'during' : 'before'} save never writes into the new root',
+      (tester) async {
+        final first = Directory.systemTemp.createTempSync(
+          'saber-editor-first-',
+        );
+        final other = Directory.systemTemp.createTempSync(
+          'saber-editor-other-',
+        );
+        addTearDown(() => first.delete(recursive: true));
+        addTearDown(() => other.delete(recursive: true));
+        setupMockPathProvider();
+        setupMockFlutterSecureStorage();
+        setupMockPrinting();
+        setupMockWindowManager();
+        FlavorConfig.setup();
+        await FileManager.init(
+          documentsDirectory: first.path,
+          shouldWatchRootDirectory: false,
+        );
+        const path = '/guard';
+        await tester.pumpWidget(
+          TranslationProvider(
+            child: MaterialApp(home: Editor(path: path)),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final editor = tester.state<EditorState>(find.byType(Editor));
+        await tester.runAsync(() async {
+          while (editor.coreInfo.filePath != path) {
+            await Future<void>.delayed(const Duration(milliseconds: 5));
+          }
+        });
+        await tester.pumpAndSettle();
+        editor.drawTestStroke();
+        await tester.pump();
+        final previous = FileManager.onDriveCommit;
+        await tester.runAsync(() async {
+          try {
+            if (changeDuringCommit) {
+              FileManager.onDriveCommit =
+                  (snapshot, {required created, required urgent}) async {
+                    FileManager.documentsDirectory = other.path;
+                  };
+              await editor.saveToFile();
+              expect(editor.history.isCurrentStateSaved, isTrue);
+            } else {
+              FileManager.documentsDirectory = other.path;
+              await expectLater(editor.saveToFile(), throwsStateError);
+              expect(editor.history.isCurrentStateSaved, isFalse);
+            }
+          } finally {
+            FileManager.onDriveCommit = previous;
+            FileManager.documentsDirectory = first.path;
+          }
+          expect(await other.list().isEmpty, isTrue);
+          await editor.saveToFile();
+          final saved = await EditorCoreInfo.loadFromFilePath(path);
+          expect(saved.pages.first.strokes, hasLength(1));
+          saved.dispose();
+        });
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pumpAndSettle();
+      },
+      timeout: const Timeout(Duration(seconds: 25)),
+    );
+  }
+
   for (final editAtExit in [false, true]) {
     testWidgets(
       editAtExit
