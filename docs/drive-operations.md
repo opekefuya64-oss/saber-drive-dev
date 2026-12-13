@@ -2,7 +2,7 @@
 
 ## 先选一个安全的入口
 
-使用版本号 **138007** 的开发包。138006 在 Android 15 模拟器中写完立即按 Home 时曾发生渲染线程崩溃。请保留原版安装，只用同一开发证书的新包覆盖升级旧开发版。
+使用版本号 **138008** 的开发包。138006 在 Android 15 模拟器中写完立即按 Home 时曾发生渲染线程崩溃，138007 修复这一问题。138008 修正了后台没有窗口时的授权流程。请保留原版安装，只用同一开发证书的新包覆盖升级旧开发版。
 
 | 你想做的事 | 打开的位置 | 本版实际行为 |
 |---|---|---|
@@ -34,6 +34,12 @@
    - SHA-1 为 `E5:1F:A2:80:BE:FB:E0:4A:41:A7:49:CA:4F:63:4E:5A:A3:BD:CC:0F`
 4. 同一项目的 **Web application** Client ID 填入开发版的 **Web OAuth client ID**。Android 使用它作为 `serverClientId`，不把私钥放在 APK 里。[Android 插件配置](https://pub.dev/packages/google_sign_in_android)
 5. 在平板点 **Google login**，在系统账号选择器中选择项目创建者账号，再点 **Authorize Drive**。更换项目时先 **Sign out**，保存新的公开标识后完全退出并重开应用。一次服务进程内只初始化一个客户端。
+
+### 升级时的登录与隐私
+
+旧包若已登录过 Google，首次升级到 138008 时可能需要重新点击 **Google login** 和 **Authorize Drive**。旧包仅保留的账号摘要不足以恢复无窗口授权。授权失效、系统密钥丢失或身份不符时，任务保留在本地，回到前台核验同一账号。如果账号已记录但授权待核验，先检查网络，再点 **Authorize Drive**。
+
+从 138008 起，首次确认后，应用在独立的系统安全存储中记住登录账号 ID 和邮箱，以及所属客户端、Drive 权限主体 ID 和会话标识。不会持久化 Google 访问令牌。授权范围仍为 `drive.file`，每次使用新令牌前都会验证账号是否正确。退出登录会清除开发版的本地账号绑定。详见[无窗口任务验证](drive-android-worker.md)。普通笔记仍只在本机提交。
 
 ### OPPO 真机验收顺序
 
@@ -91,7 +97,7 @@
 flutter --version
 flutter pub get --enforce-lockfile
 dart analyze lib test scripts
-flutter build apk --release --build-number=138007
+flutter build apk --release --build-number=138008
 ```
 
 设置页允许本机填写 Web Client ID。需要预填时，构建命令可再加 `--dart-define=SABER_DRIVE_WEB_CLIENT_ID=<公开的Web客户端ID>`。构建开发包不传正式库开关。输出为 `build/app/outputs/flutter-apk/app-release.apk`。验证证书后，在目标明确且已授权的单台测试设备上用系统安装器升级，无需卸载。
@@ -119,7 +125,7 @@ flutter test --no-pub scripts/phase3_course_probe.dart
 flutter test --no-pub scripts/phase4_restore_probe.dart
 ```
 
-第三方依赖和版权声明沿用上游。测试对已锁定的 `google_sign_in_platform_interface` 3.1.0 显式声明开发依赖，模拟 OS 边界，不给发布包增加授权范围。
+第三方依赖和版权声明沿用上游。使用已锁定的 `google_sign_in_platform_interface` 3.1.0 直接调用指定账号的无交互授权接口，依赖版本未改变。测试时用模拟服务替代账号与网络。工作任务的独立演练另有专用包名，不能作为开发版日常安装包。
 
 ## 从交付包追溯源码
 
