@@ -13,6 +13,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:saber/components/home/sort_button.dart';
+import 'package:saber/data/is_this_a_test.dart';
 import 'package:saber/data/nextcloud/saber_syncer.dart';
 import 'package:saber/data/note_storage/local_note_index.dart';
 import 'package:saber/data/note_storage/note_file_group_store.dart';
@@ -127,10 +128,28 @@ class FileManager {
   }
 
   static Future<String> getDocumentsDirectory() async =>
-      stows.customDataDir.value ?? await getDefaultDocumentsDirectory();
+      Platform.isWindows && !isThisATest
+      ? getDefaultDocumentsDirectory()
+      : stows.customDataDir.value ?? await getDefaultDocumentsDirectory();
 
-  static Future<String> getDefaultDocumentsDirectory() async =>
-      '${(await getApplicationDocumentsDirectory()).path}/$appRootDirectoryPrefix';
+  static Future<String> getDefaultDocumentsDirectory() async {
+    if (Platform.isWindows && !isThisATest) {
+      return windowsNotesDirectory(Platform.environment['LOCALAPPDATA']);
+    }
+    return '${(await getApplicationDocumentsDirectory()).path}/$appRootDirectoryPrefix';
+  }
+
+  // Never fall back to the upstream Documents\Saber library, including
+  // when Documents has been redirected to a cloud provider.
+  @visibleForTesting
+  static String windowsNotesDirectory(String? local) {
+    if (local == null ||
+        !RegExp(r'^[a-zA-Z]:[\\/]').hasMatch(local) ||
+        !p.windows.isAbsolute(local)) {
+      throw const FileSystemException('Missing local Windows profile');
+    }
+    return p.windows.normalize(p.windows.join(local, 'SaberDriveDev', 'Notes'));
+  }
 
   static Future<void> migrateDataDir() async {
     final oldDir = Directory(documentsDirectory);
@@ -213,14 +232,19 @@ class FileManager {
                 )
               : .write,
       };
-      final String path = event.path
-          .replaceAll('\\', '/')
-          // The path may or may not be relative,
-          // so remove the root directory path to make sure it's relative.
-          .replaceFirst(documentsDirectory, '');
+      final path = watchedNotePath(documentsDirectory, event.path);
       if (isNoteStorePath(path)) return;
       broadcastFileWrite(type, path);
     });
+  }
+
+  @visibleForTesting
+  static String watchedNotePath(String root, String event) {
+    final file = event.replaceAll(r'\', '/');
+    final base = root.replaceAll(r'\', '/').replaceFirst(RegExp(r'/+$'), '');
+    if (file.startsWith('$base/')) return file.substring(base.length);
+    if (file == base) return '';
+    return file.startsWith('/') ? file : '/$file';
   }
 
   @visibleForTesting

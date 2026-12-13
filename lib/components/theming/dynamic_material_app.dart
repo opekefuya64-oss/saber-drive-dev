@@ -12,6 +12,7 @@ import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:saber/components/theming/saber_theme.dart';
 import 'package:saber/components/theming/yaru_builder.dart';
+import 'package:saber/data/editor/windows_close_guard.dart';
 import 'package:saber/data/prefs.dart';
 import 'package:saber/i18n/extensions/redirecting_localization_delegate.dart';
 import 'package:saber/i18n/strings.g.dart';
@@ -68,6 +69,13 @@ class DynamicMaterialAppState extends State<DynamicMaterialApp>
     SystemChrome.setSystemUIChangeCallback(_onFullscreenChange);
 
     super.initState();
+  }
+
+  @override
+  void onWindowClose() {
+    if (Platform.isWindows) {
+      WindowsCloseGuard.instance.request(windowManager.destroy);
+    }
   }
 
   @override
@@ -183,7 +191,7 @@ class const _WindowsTitleBarWrapper({required final Widget? child})
               child: SvgPicture.asset('assets/icon/icon.svg'),
             ),
             const SizedBox(width: 8),
-            const Text('Saber'),
+            const Text('Saber Drive Dev'),
           ],
         ),
         centerTitle: false,

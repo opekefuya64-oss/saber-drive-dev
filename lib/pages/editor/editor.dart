@@ -35,6 +35,7 @@ import 'package:saber/data/editor/editor_core_info.dart';
 import 'package:saber/data/editor/editor_exporter.dart';
 import 'package:saber/data/editor/editor_history.dart';
 import 'package:saber/data/editor/page.dart';
+import 'package:saber/data/editor/windows_close_guard.dart';
 import 'package:saber/data/extensions/change_notifier_extensions.dart';
 import 'package:saber/data/extensions/matrix4_extensions.dart';
 import 'package:saber/data/file_manager/file_manager.dart';
@@ -98,7 +99,7 @@ class Editor extends StatefulWidget {
   State<Editor> createState() => EditorState();
 }
 
-class EditorState extends State<Editor> {
+class EditorState extends State<Editor> implements WindowsSaveTarget {
   final log = Logger('EditorState');
 
   late var coreInfo = EditorCoreInfo.placeholder;
@@ -197,6 +198,7 @@ class EditorState extends State<Editor> {
   @override
   void initState() {
     DynamicMaterialApp.addFullscreenListener(_setState);
+    if (Platform.isWindows) WindowsCloseGuard.instance.attach(this);
     _saveLifecycle = AppLifecycleListener(
       onHide: () => unawaited(saveToFile()),
       onResume: _resumePreview,
@@ -1076,8 +1078,14 @@ class EditorState extends State<Editor> {
       while (true) {
         if (!_sameLibrary) throw StateError('Local library changed');
         _renameTimer?.cancel();
+        final renaming = _renameRequested;
         _renameRequested = false;
-        await _renameFileNow();
+        try {
+          await _renameFileNow();
+        } catch (_) {
+          if (renaming) _renameRequested = true;
+          rethrow;
+        }
         if (!_sameLibrary) throw StateError('Local library changed');
 
         final filePath = coreInfo.filePath + Editor.extension;
@@ -2027,6 +2035,32 @@ class EditorState extends State<Editor> {
     );
   }
 
+  @override
+  bool get needsWindowSave =>
+      _saveTask != null ||
+      (!coreInfo.readOnly &&
+          !identical(coreInfo, EditorCoreInfo.placeholder) &&
+          (Pen.currentStroke != null ||
+              _renameRequested ||
+              !history.isCurrentStateSaved ||
+              savingState.value != .saved));
+
+  @override
+  Future<bool> saveForWindowClose() async {
+    if (Pen.currentStroke != null) return false;
+    final before = history.savepoint.generation;
+    await saveToFile();
+    if (Pen.currentStroke != null) return false;
+    if (savingState.value != .saved && before == history.savepoint.generation) {
+      return false;
+    }
+    if (!_disposing && _sameLibrary && !coreInfo.readOnly) {
+      await FileManager.requestLocalSyncOnExit(coreInfo.filePath);
+    }
+    // The guard rechecks all editors synchronously before requesting exit.
+    return Pen.currentStroke == null;
+  }
+
   Future<void> _leaveAfterSave(Object? result) async {
     if (_leaving || !mounted) return;
     _leaving = true;
@@ -2384,6 +2418,7 @@ class EditorState extends State<Editor> {
     try {
       await saveToFile();
     } finally {
+      if (Platform.isWindows) WindowsCloseGuard.instance.detach(this);
       _renameTimer?.cancel();
       filenameTextEditingController.dispose();
       if (!identical(coreInfo, EditorCoreInfo.placeholder)) coreInfo.dispose();

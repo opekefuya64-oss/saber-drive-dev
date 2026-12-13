@@ -24,8 +24,7 @@ class const AppInfo({super.key}) extends StatelessWidget {
     'https://github.com/saber-notes/saber/releases',
   );
 
-  // Android dev builds use --build-number independently of the upstream
-  // release constants. Use the values Flutter sent to Gradle for this APK.
+  // The private Android and Windows targets have independent build numbers.
   static const _apkName = String.fromEnvironment(
     'FLUTTER_BUILD_NAME',
     defaultValue: buildName,
@@ -34,7 +33,8 @@ class const AppInfo({super.key}) extends StatelessWidget {
     'FLUTTER_BUILD_NUMBER',
     defaultValue: '$buildNumber',
   );
-  static final _isDriveDev = Platform.isAndroid && !isThisATest;
+  static final _isDriveDev =
+      (Platform.isAndroid || Platform.isWindows) && !isThisATest;
 
   static String get info => [
     // Tests use static values to improve reducibility

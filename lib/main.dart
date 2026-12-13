@@ -109,7 +109,11 @@ Future<void> appRunner(List<String> args) async {
 
   setLocale();
   stows.locale.addListener(setLocale);
-  stows.customDataDir.addListener(FileManager.migrateDataDir);
+  if (Platform.isWindows) {
+    await windowManager.setPreventClose(true);
+  } else {
+    stows.customDataDir.addListener(FileManager.migrateDataDir);
+  }
   pdfrxFlutterInitialize(processWidePdfiumGate: Platform.isAndroid);
 
   LicenseRegistry.addLicense(() async* {
@@ -404,7 +408,10 @@ class _AppState extends State<App> {
 
   @override
   Widget build(BuildContext context) {
-    return DynamicMaterialApp(title: 'Saber', router: App._router);
+    return DynamicMaterialApp(
+      title: Platform.isWindows ? 'Saber Drive Dev' : 'Saber',
+      router: App._router,
+    );
   }
 
   @override

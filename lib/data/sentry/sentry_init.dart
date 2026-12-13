@@ -15,10 +15,11 @@ export 'package:sentry_flutter/sentry_flutter.dart' show SentryWidget;
 ///
 /// This flag will be:
 /// - false if the foss patches were applied before this build
-/// - false on Linux (except in tests)
+/// - false on Linux and the private Windows build (except in tests)
 /// - true otherwise
 @pragma('vm:platform-const-if', !kDebugMode)
-bool get isSentryAvailable => !Platform.isLinux || isThisATest;
+bool get isSentryAvailable =>
+    !(Platform.isLinux || Platform.isWindows) || isThisATest;
 
 /// Whether Sentry was initialized when the app started.
 ///

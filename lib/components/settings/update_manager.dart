@@ -15,8 +15,9 @@ import 'package:saber/data/version.dart' as version;
 abstract class UpdateManager {
   static final log = Logger('UpdateManager');
 
-  // Every Android build on this branch uses the Drive Dev package and signer.
-  static bool get usesUpstreamReleases => kIsWeb || !Platform.isAndroid;
+  // Neither development target can be upgraded with upstream binaries.
+  static bool get usesUpstreamReleases =>
+      kIsWeb || !(Platform.isAndroid || Platform.isWindows);
 
   static final Uri versionUrl = Uri.parse(
     'https://raw.githubusercontent.com/saber-notes/saber/main/lib/data/version.dart',
