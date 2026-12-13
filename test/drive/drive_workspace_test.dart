@@ -3,8 +3,10 @@ import 'dart:io';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:saber/data/drive/drive_demo.dart';
+import 'package:saber/data/drive/drive_runtime.dart';
 import 'package:saber/data/drive/drive_workspace.dart';
 import 'package:saber/data/drive/queued_drive_sample.dart';
+import 'package:saber/data/file_manager/file_manager.dart';
 import 'package:saber/data/flavor_config.dart';
 import 'package:saber/data/note_storage/note_file_group_store.dart';
 import 'package:saber/data/note_storage/note_sync_coordinator.dart';
@@ -49,6 +51,13 @@ void main() {
     'development configuration cannot publish private files or restored copies',
     () async {
       expect(personalDriveAccepted, isFalse);
+      DriveRuntime.bindEditor(root);
+      expect(FileManager.accountForNewNote, isNull);
+      expect(FileManager.onDriveCommit, isNull);
+      expect(
+        DriveWorkspace.boundWriter(root, NoteFileGroupStore(root)),
+        isNull,
+      );
       expect(
         () => DriveWorkspace.personal(root, 'fake', NoteFileGroupStore(root)),
         throwsStateError,

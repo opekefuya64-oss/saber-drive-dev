@@ -69,7 +69,7 @@ class DriveRuntime {
     }
     final session = DriveRuntime._(support, identity, space);
     current = session;
-    if (personalDriveAccepted) FileManager.onDriveCommit = session._onCommit;
+    bindEditor(support);
     session._network = Connectivity().onConnectivityChanged.listen(
       (links) {
         if (space.options.allows(links)) unawaited(session.arm());
@@ -86,6 +86,7 @@ class DriveRuntime {
     final old = current;
     current = null;
     FileManager.onDriveCommit = null;
+    FileManager.accountForNewNote = null;
     old?._stop();
   }
 
@@ -109,6 +110,16 @@ class DriveRuntime {
         await session.replay();
         return;
       }
+      if (personalDriveAccepted && FileManager.useLocalNoteGroups) {
+        final writer = DriveWorkspace.boundWriter(
+          await _supportDirectory(),
+          FileManager.noteGroups,
+        );
+        if (writer != null && writer.options.automatic) {
+          await writer.replay();
+          await _scheduleOffline(writer);
+        }
+      }
       final restored = await _silentSession(active);
       if (restored != null) await attach(restored.$1, restored.$2);
     } on Exception {
@@ -117,11 +128,22 @@ class DriveRuntime {
     }
   }
 
+  static Future<Directory> _supportDirectory() async => Directory(
+    p.join((await getApplicationSupportDirectory()).path, 'drive-phase-1'),
+  );
+
+  static Future<void> configureEditor() async {
+    if (!personalDriveAccepted || !Platform.isAndroid) return;
+    try {
+      bindEditor(await _supportDirectory());
+    } catch (_) {
+      // No validated ownership means the editor remains local-only.
+    }
+  }
+
   static Future<(Directory, String)?> _silentSession(String account) async {
     if (await QueuedDriveSample.activeAccount() != account) return null;
-    final support = Directory(
-      p.join((await getApplicationSupportDirectory()).path, 'drive-phase-1'),
-    );
+    final support = await _supportDirectory();
     final clientId = await File(p.join(support.path, 'web-client-id'))
         .readAsString();
     await _auth.configure(clientId.trim());
@@ -209,18 +231,57 @@ class DriveRuntime {
     });
   }
 
-  Future<void> _onCommit(
-    NoteSnapshot snapshot, {
-    required bool created,
-    required bool urgent,
-  }) async {
-    if (!_active) return;
-    final enrolled = await workspace.editorCommit(
-      snapshot,
-      created: created,
-      urgent: urgent,
-    );
-    if (enrolled) unawaited(arm());
+  /// Separate durable editor intent from a live OAuth session. The disabled
+  /// deployment never registers either hook. No token is needed for capture.
+  static void bindEditor(Directory support) {
+    if (!personalDriveAccepted) return;
+    FileManager.accountForNewNote = (store) {
+      if (!FileManager.useLocalNoteGroups) return null;
+      final writer = DriveWorkspace.boundWriter(support, store);
+      if (writer == null || !writer.options.automatic) return null;
+      return writer.library.account;
+    };
+    FileManager.onDriveCommit =
+        (
+          NoteSnapshot snapshot, {
+          required bool created,
+          required bool urgent,
+        }) async {
+          if (!FileManager.useLocalNoteGroups) return;
+          final writer = DriveWorkspace.boundWriter(
+            support,
+            FileManager.noteGroups,
+          );
+          if (writer == null) return;
+          final enrolled = await writer.editorCommit(
+            snapshot,
+            created: created,
+            urgent: urgent,
+          );
+          if (!enrolled || !writer.active || !writer.options.automatic) return;
+          final session = current;
+          if (session != null &&
+              session._active &&
+              session.workspace.library == writer.library &&
+              session.workspace.database.path == writer.database.path) {
+            unawaited(session.arm());
+          } else {
+            unawaited(_scheduleOffline(writer));
+          }
+        };
+  }
+
+  static Future<void> _scheduleOffline(DriveWorkspace writer) async {
+    try {
+      final due = await writer.nextWake();
+      if (due == null || !writer.active || !writer.options.automatic) return;
+      final delay = Duration(
+        milliseconds: due - DateTime.now().millisecondsSinceEpoch,
+      );
+      await schedule?.call(writer, delay.isNegative ? Duration.zero : delay);
+    } catch (_) {
+      current?._notify('schedule');
+    }
   }
 
   DriveLibrary get library => DriveLibrary(
@@ -273,8 +334,7 @@ class DriveRuntime {
     _timer?.cancel();
     if (!_active || !workspace.options.automatic) return;
     try {
-      final status = await workspace.status();
-      final due = status.due;
+      final due = await workspace.nextWake();
       if (!_active || due == null || !workspace.options.automatic) return;
       final delay = Duration(
         milliseconds: due - DateTime.now().millisecondsSinceEpoch,

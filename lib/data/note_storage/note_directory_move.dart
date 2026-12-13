@@ -185,6 +185,7 @@ extension NoteDirectoryMove on NoteFileGroupStore {
         throw const FormatException('Invalid folder journal');
       final current = NoteSnapshot(
         noteId: previous.noteId,
+        enrolledAccount: previous.enrolledAccount,
         path: '$to${previous.path.substring(from.length)}',
         version: previous.version,
         committedAt: previous.committedAt,

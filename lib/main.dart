@@ -126,6 +126,7 @@ Future<void> appRunner(List<String> args) async {
 
   HttpOverrides.global = NcHttpOverrides();
   DriveRuntime.schedule = _scheduleDrive;
+  await DriveRuntime.configureEditor();
   runApp(SentryWidget(child: TranslationProvider(child: const App())));
   unawaited(FileManager.reconcileLocalIndex());
   unawaited(_replayQueuedDriveSample());

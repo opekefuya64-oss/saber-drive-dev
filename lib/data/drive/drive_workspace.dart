@@ -78,15 +78,34 @@ class DriveWorkspace {
     );
   }
 
-  new personal(this.support, String identity, NoteFileGroupStore files)
-    : library = (
-        account: QueuedDriveSample.identityHash(identity),
-        library: DriveSpace.personal.key,
-      ),
+  new personal(Directory support, String identity, NoteFileGroupStore files)
+    : this._writer(support, QueuedDriveSample.identityHash(identity), files);
+
+  new _writer(this.support, String account, NoteFileGroupStore files)
+    : library = (account: account, library: DriveSpace.personal.key),
       space = DriveSpace.personal,
       reader = false {
     if (!personalDriveAccepted) throw StateError('Cloud acceptance pending');
     store = files;
+  }
+
+  /// Resolve local intent even on an offline cold start. This returns no
+  /// credentials and cannot open an HTTP client. Both markers must agree.
+  static DriveWorkspace? boundWriter(
+    Directory support,
+    NoteFileGroupStore store,
+  ) {
+    if (!personalDriveAccepted) return null;
+    try {
+      final marker = File(p.join(store.directory.path, 'drive-owner'));
+      if (!marker.existsSync()) return null;
+      final account = marker.readAsStringSync();
+      if (!RegExp(r'^[a-f0-9]{64}$').hasMatch(account)) return null;
+      final workspace = DriveWorkspace._writer(support, account, store);
+      return workspace.active ? workspace : null;
+    } catch (_) {
+      return null;
+    }
   }
 
   final Directory support;
@@ -101,13 +120,18 @@ class DriveWorkspace {
   File get _config => File(p.join(base.path, 'options.json'));
   File get _active => File(p.join(support.path, 'active-test-account'));
   File get _owner => File(p.join(store.directory.path, 'drive-owner'));
-  bool get active =>
-      _active.existsSync() &&
-      _active.readAsStringSync() == library.account &&
-      (space == DriveSpace.sample ||
-          (personalDriveAccepted &&
-              _owner.existsSync() &&
-              _owner.readAsStringSync() == library.account));
+  bool get active {
+    try {
+      return _active.existsSync() &&
+          _active.readAsStringSync() == library.account &&
+          (space == DriveSpace.sample ||
+              (personalDriveAccepted &&
+                  _owner.existsSync() &&
+                  _owner.readAsStringSync() == library.account));
+    } catch (_) {
+      return false;
+    }
+  }
 
   Future<void> prepare() async {
     await base.create(recursive: true);
@@ -175,6 +199,15 @@ class DriveWorkspace {
     );
   }
 
+  Future<int?> nextWake() {
+    final scope = library;
+    final output = options.pdf ? null : NoteOutput.source;
+    return runNoteIndex(
+      database,
+      (index) => index.nextWake(scope, output: output),
+    );
+  }
+
   Future<void> requestNow() {
     final scope = library;
     final now = DateTime.now().millisecondsSinceEpoch;
@@ -215,7 +248,10 @@ class DriveWorkspace {
       return false;
     return _record(
       snapshot,
-      allowNew: created && options.automatic,
+      allowNew:
+          snapshot.enrolledAccount == library.account &&
+          options.automatic &&
+          (!created || snapshot.version == 1),
       urgent: urgent,
     );
   }
@@ -256,14 +292,34 @@ class DriveWorkspace {
       }
       return;
     }
-    final ids = (await status()).notes
-        .map((n) => n['store_id'])
-        .whereType<String>()
-        .toSet();
+    final latest = await status();
+    final byStore = {
+      for (final n in latest.notes)
+        if (n['store_id'] != null) n['store_id']: n,
+    };
+    final queued = {
+      for (final job in latest.jobs) (job['note_id'], job['output']),
+    };
+    final settings = options;
     await for (final snapshot in store.committedHeads()) {
-      if (!ids.contains(snapshot.noteId)) continue;
+      if (!active) return;
+      final row = byStore[snapshot.noteId];
+      final enrolled =
+          settings.automatic && snapshot.enrolledAccount == library.account;
+      if (row == null && !enrolled) continue;
+      if (row != null &&
+          row['path'] == snapshot.path &&
+          row['local_version'] == snapshot.version &&
+          row['digest'] == snapshot.digest &&
+          (row['source_version'] == snapshot.version ||
+              queued.contains((row['id'], 'source'))) &&
+          (!settings.pdf ||
+              row['pdf_version'] == snapshot.version ||
+              queued.contains((row['id'], 'pdf')))) {
+        continue; // Do not rehash every course on every lifecycle event.
+      }
       await store.verify(snapshot);
-      await _record(snapshot, allowNew: false);
+      await _record(snapshot, allowNew: enrolled);
     }
   }
 
@@ -301,7 +357,7 @@ class DriveWorkspace {
       for (int i = 0; i < limit && canRun(); i++) {
         if (!await coordinator.runOne()) break;
       }
-      return (await status()).due != null;
+      return await nextWake() != null;
     } finally {
       coordinator.dispose();
     }

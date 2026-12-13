@@ -43,6 +43,7 @@ class FileManager {
     required bool urgent,
   })?
   onDriveCommit;
+  static String? Function(NoteFileGroupStore store)? accountForNewNote;
 
   static NoteFileGroupStore get noteGroups =>
       localNoteGroups(getRootDirectory());
@@ -290,17 +291,18 @@ class FileManager {
   }) async {
     final filePath = path + Editor.extension;
     log.fine('Writing to $filePath');
-    final committed = await noteGroups.commit(
+    final store = noteGroups;
+    final created =
+        previous == null &&
+        !Editor.isReservedPath(path) &&
+        !getFile(path + Editor.extensionOldJson).existsSync();
+    final committed = await store.commit(
       path,
       members,
       expected: previous,
+      enrollNewFor: created ? accountForNewNote?.call(store) : null,
     );
-    await _recordLocalSnapshot(
-      committed,
-      created:
-          previous == null &&
-          !getFile(path + Editor.extensionOldJson).existsSync(),
-    );
+    await _recordLocalSnapshot(committed, created: created);
     await _saveFileAsRecentlyAccessed(filePath);
     broadcastFileWrite(.write, filePath);
     if (previous?.version != committed.version) noteCommitStream.add(committed);

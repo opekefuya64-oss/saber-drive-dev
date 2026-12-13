@@ -22,9 +22,13 @@ class NoteSnapshot {
     required this.path,
     required this.version,
     required this.committedAt,
+    this.enrolledAccount,
     required List<SnapshotPart> members,
   }) : members = List.unmodifiable(members) {
-    if (!_safeId.hasMatch(noteId) || version < 1 || members.isEmpty) {
+    if (!_safeId.hasMatch(noteId) ||
+        version < 1 ||
+        members.isEmpty ||
+        (enrolledAccount != null && !_hexDigest.hasMatch(enrolledAccount!))) {
       throw const FormatException('Invalid snapshot identity or version');
     }
   }
@@ -34,6 +38,7 @@ class NoteSnapshot {
     path: json['path'] as String,
     version: json['version'] as int,
     committedAt: json['committedAt'] as int,
+    enrolledAccount: json['enrolledAccount'] as String?,
     members: (json['members'] as List).map((member) {
       final part = member as List;
       final digest = part[0] as String;
@@ -49,6 +54,10 @@ class NoteSnapshot {
   final String path;
   final int version;
   final int committedAt;
+
+  /// A one-way identity hash captured at an authorized editor creation.
+  /// It stays in the local journal, never in the source archive or PDF.
+  final String? enrolledAccount;
   final List<SnapshotPart> members;
 
   String get digest => groupDigest(members);
@@ -69,6 +78,7 @@ class NoteSnapshot {
     'path': path,
     'version': version,
     'committedAt': committedAt,
+    'enrolledAccount': ?enrolledAccount,
     'members': members.map(_partJson).toList(),
   };
 }
@@ -195,6 +205,7 @@ class NoteFileGroupStore {
       await _verifyProjection(previous);
       final moved = NoteSnapshot(
         noteId: previous.noteId,
+        enrolledAccount: previous.enrolledAccount,
         path: to,
         version: previous.version,
         committedAt: previous.committedAt,
@@ -276,6 +287,7 @@ class NoteFileGroupStore {
     String path,
     List<NotePart> parts, {
     required NoteSnapshot? expected,
+    String? enrollNewFor,
   }) => _exclusive(path, () async {
     if (parts.isEmpty) throw ArgumentError('The note body is required');
     await _recover(path);
@@ -296,6 +308,9 @@ class NoteFileGroupStore {
       return previous;
     final next = NoteSnapshot(
       noteId: previous?.noteId ?? _uuid.v4(),
+      enrolledAccount: previous == null
+          ? enrollNewFor
+          : previous.enrolledAccount,
       path: path,
       version: (previous?.version ?? 0) + 1,
       committedAt: DateTime.now().millisecondsSinceEpoch,
@@ -328,6 +343,7 @@ class NoteFileGroupStore {
     final previous = await _load(_head(path));
     if (previous != null &&
         (previous.noteId != pending.noteId ||
+            previous.enrolledAccount != pending.enrolledAccount ||
             previous.path != path ||
             pending.version > previous.version + 1)) {
       throw StateError('Mismatched note recovery identity');
