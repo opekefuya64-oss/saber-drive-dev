@@ -1,6 +1,6 @@
 # Android 无窗口同步验证
 
-本页记录版本 **138008** 的调度与授权修复。Android 系统测试使用了独立应用 `Saber Worker Probe`。正式交付的 `Saber Drive Dev` 不包含这个测试入口，未打开私人笔记写入开关。
+本页记录版本 **138008** 的调度与授权修复，以及 **138011** 的租约过期与生成中断恢复实验。Android 系统测试使用了独立应用 `Saber Worker Probe`。正式交付的 `Saber Drive Dev` 不包含这个测试入口，未打开私人笔记写入开关。
 
 ## 为什么需要改登录路径
 
@@ -50,3 +50,24 @@ adb -s <测试模拟器> logcat -v threadtime flutter:I WM-WorkerWrapper:I '*:S'
 ```
 
 检查 `pending=0 source=1 pdf=1 commits=2 prompts=0` 和系统完成记录。探针使用不依赖实际网络状态的独立一次性任务。日常开发包还有网络、存储空间、账号及用户选项约束。不能由此推断真实断网恢复后系统的唤醒时间。仍需按[验收手册](drive-operations.md)实测 GMS、Google 账号、真实网络、重装、ColorOS 回收、锁屏、省电和系统限制。
+
+## 138011 中断任务的两种调度结果
+
+在 Android 15 AOSP 隔离模拟器上使用同一套工作代码，额外启用以下探针选项。保持飞行模式，独立测试应用从未登录真实账号。该脚本有自己的入口和包名。交付的安装包不包含测试入口。
+
+```sh
+flutter build apk --release --build-number=138011 --target scripts/phase6_android_worker_probe.dart --target-platform android-x64 --dart-define=SABER_PREPARATION_PROBE=true
+```
+
+1. 创建一份合成笔记和两条任务，领取源包任务，实际写入 SQLite 检查点与 1,048,576 字节的测试残片，验证活跃租约下不能重复领取。残片用程序模拟产生。真实生成到一半时中断进程的实验另见[Linux 对照](drive-preparation.md)。
+2. 租约为 120 秒。按最短 130 秒预约一次后台任务，按 Home。冷启动组只对测试进程执行上述 `am kill`，确认旧进程消失。保留进程组不执行这个命令。不强制启动任务，不快进时钟。
+3. 核对 Android 调度结果和进程号，分别检查模拟离线、不同账号和恢复联网。校验 `activeBlocked=true`、`scratchEmpty=true`、`groupVerified=true`、两项版本和回执、系统成功记录。两次均只向模拟服务发送 9,681 字节的源包和 30,471 字节的阅读版。未发起交互登录，文件组完整，暂存和队列都为空。
+
+| 场景 | 进程号 | 登记到启动 | 超出预约时间 | 结果 |
+|---|---|---:|---:|---|
+| 结束后台进程后 | 1775 → 3088 | 232.185 秒 | 102.185 秒 | SUCCESS |
+| 原进程留在后台 | 3201 → 3201 | 130.127 秒 | 0.127 秒 | SUCCESS |
+
+冷启动组曾在最早执行时间过去 82.585 秒时显示 `Ready: true`，当时尚未开始执行。测试期间曾在前台运行另一个开发包。没有足够证据判断系统晚调度的具体原因。每种情形仅各测一次，不能据此估计可靠上限。两组仅使用独立探针的条件，真实网络约束和厂商限制会进一步影响结果。
+
+原始记录保存在验证包 `android/worker-preparation-cold-1.txt`、`android/worker-preparation-warm-1.txt`、`android/worker-preparation-schedule.txt`。运行 `python verify-138011.py` 会按模拟器日志时间重新计算结果。
