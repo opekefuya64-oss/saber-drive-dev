@@ -24,12 +24,28 @@ class const AppInfo({super.key}) extends StatelessWidget {
     'https://github.com/saber-notes/saber/releases',
   );
 
+  // Android dev builds use --build-number independently of the upstream
+  // release constants. Use the values Flutter sent to Gradle for this APK.
+  static const _apkName = String.fromEnvironment(
+    'FLUTTER_BUILD_NAME',
+    defaultValue: buildName,
+  );
+  static const _apkNumber = String.fromEnvironment(
+    'FLUTTER_BUILD_NUMBER',
+    defaultValue: '$buildNumber',
+  );
+  static final _isDriveDev = Platform.isAndroid && !isThisATest;
+
   static String get info => [
     // Tests use static values to improve reducibility
-    if (isThisATest) 'v1.35.1' else 'v$buildName',
+    if (_isDriveDev) 'Saber Drive Dev',
+    if (isThisATest) 'v1.35.1' else 'v${_isDriveDev ? _apkName : buildName}',
     if (FlavorConfig.flavor.isNotEmpty) FlavorConfig.flavor,
     if (kDebugMode && !isThisATest) t.appInfo.debug,
-    if (isThisATest) '(135010)' else '($buildNumber)',
+    if (isThisATest)
+      '(135010)'
+    else
+      '(${_isDriveDev ? _apkNumber : buildNumber})',
   ].join(' ');
 
   @override
