@@ -9,6 +9,7 @@ import 'package:saber/data/file_manager/file_manager.dart';
 import 'package:saber/data/note_storage/note_file_group_store.dart';
 import 'package:saber/data/note_storage/note_metadata_index.dart';
 import 'package:saber/pages/editor/editor.dart';
+import 'package:saber/pages/windows/windows_pdf_reader.dart';
 
 String driveIssueLabel(String? code) => switch (code) {
   'network' => '网络不可用、受限或请求过于频繁。任务已保留。',
@@ -71,8 +72,9 @@ Future<void> openRecoveredEditor(
 }
 
 class DriveLibraryPage extends StatefulWidget {
-  const new({super.key, required this.library});
+  const new({super.key, required this.library, this.desktopPreview = false});
   final DriveLibrary library;
+  final bool desktopPreview;
   @override
   State<DriveLibraryPage> createState() => _DriveLibraryPageState();
 }
@@ -83,7 +85,7 @@ class _DriveLibraryPageState extends State<DriveLibraryPage> {
   String? _issue, _opening;
   var _query = '';
   String? _status;
-  var _busy = false, _cancel = false;
+  var _busy = false, _cancel = false, _preview = false;
   RestoreStep? _step;
   double? _fraction;
   var _lastPaint = 0;
@@ -95,6 +97,7 @@ class _DriveLibraryPageState extends State<DriveLibraryPage> {
       _run(() async {
         await _reload();
         await library.recover();
+        if (widget.desktopPreview && mounted) await library.refresh();
       }),
     );
   }
@@ -123,6 +126,7 @@ class _DriveLibraryPageState extends State<DriveLibraryPage> {
   Future<void> _run(
     Future<void> Function() operation, {
     String? opening,
+    bool preview = false,
   }) async {
     if (_busy) return;
     setState(() {
@@ -131,13 +135,19 @@ class _DriveLibraryPageState extends State<DriveLibraryPage> {
       _status = null;
       _cancel = false;
       _opening = opening;
+      _preview = preview;
       _step = null;
       _fraction = null;
     });
     try {
       await operation();
     } catch (error) {
-      if (mounted) setState(() => _issue = _label(error));
+      if (mounted)
+        setState(
+          () => _issue = preview && error is DriveDownloadCancelled
+              ? '已取消 PDF 下载。'
+              : _label(error),
+        );
     } finally {
       if (mounted) {
         try {
@@ -177,6 +187,30 @@ class _DriveLibraryPageState extends State<DriveLibraryPage> {
       _fraction = step == .download && total > 0 ? done / total : null;
     });
   }
+
+  void _viewPdf(LibraryItem item) => unawaited(
+    _run(
+      () => library.viewSamplePdf(
+        item.id,
+        (pdf) async {
+          if (!mounted || _cancel) return;
+          setState(() {
+            _step = null;
+            _fraction = null;
+          });
+          await WindowsPdfReader.show(
+            context,
+            pdf.path,
+            title: '${item.path.substring(1)}.pdf',
+          );
+        },
+        cancelled: () => _cancel,
+        progress: (done, total) => _progress(.download, done, total),
+      ),
+      opening: item.id,
+      preview: true,
+    ),
+  );
 
   void _open(LibraryItem item) => unawaited(
     _run(() async {
@@ -237,7 +271,13 @@ class _DriveLibraryPageState extends State<DriveLibraryPage> {
     final sample = library.workspace.reader;
     return Scaffold(
       appBar: AppBar(
-        title: Text(sample ? '样本恢复库' : 'Drive 笔记'),
+        title: Text(
+          widget.desktopPreview
+              ? 'Drive 示例'
+              : sample
+              ? '样本恢复库'
+              : 'Drive 笔记',
+        ),
         actions: [
           IconButton(
             onPressed: _busy ? null : _refresh,
@@ -260,7 +300,9 @@ class _DriveLibraryPageState extends State<DriveLibraryPage> {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       Text(
-                        sample
+                        widget.desktopPreview
+                            ? '只读访问 Saber Drive Dev Tests。点击 PDF 图标阅读同版本的 PDF，点击标题则在本机 Drive Demo 文件夹恢复独立副本。'
+                            : sample
                             ? '模拟新设备，用独立索引读取测试目录。点开时会在 Drive Demo 文件夹生成可编辑副本，之后的修改只保存在本机。'
                             : '先读取目录，再点开需要的笔记。离线时仍可使用已恢复的本机版本。',
                         style: theme.textTheme.bodyMedium,
@@ -305,7 +347,7 @@ class _DriveLibraryPageState extends State<DriveLibraryPage> {
                               Expanded(
                                 child: Text(switch (_step) {
                                   .download =>
-                                    '正在下载源包  ${((_fraction ?? 0) * 100).round()}%',
+                                    '正在下载${_preview ? " PDF" : "源包"}  ${((_fraction ?? 0) * 100).round()}%',
                                   .verify || .unpacked => '正在校验正文和附件',
                                   _ => '正在安装已验证的版本',
                                 }),
@@ -331,11 +373,14 @@ class _DriveLibraryPageState extends State<DriveLibraryPage> {
                         ),
                         const SizedBox(height: 10),
                         if (shown.isEmpty) const Text('没有匹配的笔记'),
-                      ] else if (!_busy && _issue == null)
+                      ] else if (!_busy &&
+                          (_issue == null || widget.desktopPreview))
                         Padding(
                           padding: const EdgeInsets.symmetric(vertical: 36),
                           child: Text(
-                            sample
+                            widget.desktopPreview
+                                ? '未找到可用的示例。请确认平板开发版已上传测试样本，并使用同一 Google 账号和项目。也可返回后直接打开本地文件。'
+                                : sample
                                 ? '还没有恢复记录。请先在同步页生成样本并完成上传。'
                                 : '本机列表为空，请先读取云端目录。',
                             textAlign: TextAlign.center,
@@ -361,12 +406,28 @@ class _DriveLibraryPageState extends State<DriveLibraryPage> {
                     '$label  ·  $status  ·  PDF v${item.pdf}'
                     '${item.error == null ? "" : "\n${driveIssueLabel(item.error)}"}',
                   ),
-                  trailing: IconButton(
-                    tooltip: item.pinned ? '取消离线保留' : '始终离线保留',
-                    onPressed: _busy ? null : () => _pin(item),
-                    icon: Icon(
-                      item.pinned ? Icons.push_pin : Icons.push_pin_outlined,
-                    ),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (widget.desktopPreview &&
+                          item.pdf > 0 &&
+                          item.pdf == item.source &&
+                          item.state != .conflict)
+                        IconButton(
+                          tooltip: '只读查看 PDF',
+                          onPressed: _busy ? null : () => _viewPdf(item),
+                          icon: const Icon(Icons.picture_as_pdf_outlined),
+                        ),
+                      IconButton(
+                        tooltip: item.pinned ? '取消离线保留' : '始终离线保留',
+                        onPressed: _busy ? null : () => _pin(item),
+                        icon: Icon(
+                          item.pinned
+                              ? Icons.push_pin
+                              : Icons.push_pin_outlined,
+                        ),
+                      ),
+                    ],
                   ),
                   onTap: _busy ? null : () => _open(item),
                 );

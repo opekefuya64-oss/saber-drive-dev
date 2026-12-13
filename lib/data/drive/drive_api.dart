@@ -357,6 +357,20 @@ class DriveApi {
   /// particular, Android's account selector uses email rather than the stable
   /// Google subject. The durable binding also checks Drive's permission ID.
   Future<String> permissionFor(String expectedEmail) async {
+    final user = await account();
+    if (user.email.isEmpty ||
+        user.email.toLowerCase() != expectedEmail.toLowerCase()) {
+      throw const DriveFailure(
+        DriveFailureCode.authorization,
+        'Verify Drive account',
+      );
+    }
+    return user.permission;
+  }
+
+  /// Drive's stable per-user ID binds a Desktop token without requiring
+  /// an extra Google identity scope. Android still validates the email.
+  Future<({String email, String permission})> account() async {
     const operation = 'Verify Drive account';
     final response = await _request(
       operation,
@@ -366,15 +380,14 @@ class DriveApi {
     if (response.statusCode != 200)
       throw _failed(operation, response.statusCode);
     final user = _json(response)['user'];
-    if (user
-        case {
-          'emailAddress': final String email,
-          'permissionId': final String permission,
-        }
-        when email.isNotEmpty &&
-            email.toLowerCase() == expectedEmail.toLowerCase() &&
-            permission.isNotEmpty) {
-      return permission;
+    if (user case {'permissionId': final String permission}
+        when permission.isNotEmpty && permission.length <= 256) {
+      return (
+        email: user['emailAddress'] is String
+            ? user['emailAddress'] as String
+            : '',
+        permission: permission,
+      );
     }
     throw const DriveFailure(DriveFailureCode.authorization, operation);
   }

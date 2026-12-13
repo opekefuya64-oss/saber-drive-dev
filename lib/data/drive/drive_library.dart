@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show mapEquals;
+import 'package:path/path.dart' as p;
 import 'package:saber/data/drive/drive_api.dart';
 import 'package:saber/data/drive/drive_catalog.dart';
 import 'package:saber/data/drive/drive_restore.dart';
@@ -9,6 +11,7 @@ import 'package:saber/data/drive/drive_workspace.dart';
 import 'package:saber/data/note_storage/local_note_index.dart';
 import 'package:saber/data/note_storage/note_file_group_store.dart';
 import 'package:saber/data/note_storage/note_metadata_index.dart';
+import 'package:saber/data/note_storage/note_source_limits.dart';
 import 'package:uuid/uuid.dart';
 
 enum LibraryState {
@@ -106,6 +109,93 @@ class DriveLibrary {
       progress: progress,
     ).open(id),
   );
+
+  /// A Windows preview never downloads a source archive or creates a note.
+  /// Verify both catalog receipts, so an old PDF is not presented as the
+  /// latest source. These reads are checks, not atomic remote preconditions.
+  Future<void> viewSamplePdf(
+    String id,
+    Future<void> Function(File pdf) view, {
+    bool Function()? cancelled,
+    void Function(int received, int total)? progress,
+  }) async {
+    if (!workspace.reader || workspace.space != DriveSpace.sample) {
+      throw changedDriveItem;
+    }
+    void ensure() {
+      check();
+      if (cancelled?.call() ?? false) throw const DriveDownloadCancelled();
+    }
+
+    Directory? work;
+    try {
+      final file = await _withTree((tree) async {
+        ensure();
+        final note = tree.index.readNote(tree.library, id);
+        if (note == null ||
+            note['source_issue'] != null ||
+            note['pdf_issue'] != null ||
+            note['pdf_version'] != note['source_version']) {
+          throw changedDriveItem;
+        }
+        final path = note['path'] as String;
+        final roots = await tree.roots(create: false);
+        Future<DriveFile> expected(NoteOutput output) async {
+          ensure();
+          final receipt = tree.index.verified((
+            library: tree.library,
+            noteId: id,
+            output: output,
+          ));
+          if (receipt == null ||
+              receipt['path'] != path ||
+              receipt['group'] != note['digest'] ||
+              receipt['noteVersion'] != note['source_version'] ||
+              (receipt['size'] as int) > maxSourceBytes ||
+              receipt['parent'] !=
+                  await tree.directory(roots, path, output, create: false)) {
+            throw changedDriveItem;
+          }
+          final remote = await tree.api.metadata(receipt['id'] as String);
+          if (remote == null || remote.properties['saberNote'] != id) {
+            throw changedDriveItem;
+          }
+          DriveCatalog.validate(remote, DriveSpace.sample, output);
+          if (!mapEquals(driveReceipt(remote, path), receipt))
+            throw changedDriveItem;
+          return remote;
+        }
+
+        await expected(.source);
+        final pdf = await expected(.pdf);
+        ensure();
+        final folder = work = await workspace.base.createTemp('read-');
+        final destination = File(p.join(folder.path, 'preview.pdf'));
+        final verified = await tree.api.download(
+          pdf,
+          destination,
+          cancelled: () {
+            ensure();
+            return false;
+          },
+          progress: progress,
+        );
+        if (verified.sha256Hex != pdf.properties['saberSha256']) {
+          throw changedDriveItem;
+        }
+        await expected(.source);
+        await expected(.pdf);
+        return destination;
+      });
+      ensure();
+      await view(file);
+    } finally {
+      final folder = work;
+      if (folder != null && folder.existsSync()) {
+        await folder.delete(recursive: true);
+      }
+    }
+  }
 
   Future<List<LibraryItem>> listing() async {
     check();

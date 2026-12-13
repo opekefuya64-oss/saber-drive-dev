@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:saber/data/file_manager/file_manager.dart';
 import 'package:saber/pages/editor/editor.dart';
 import 'package:saber/pages/home/drive_self_check.dart';
+import 'package:saber/pages/windows/windows_drive_panel.dart';
 import 'package:saber/pages/windows/windows_pdf_reader.dart';
 
 class WindowsDesk extends StatefulWidget {
@@ -170,6 +171,10 @@ class _WindowsDeskState extends State<WindowsDesk> {
                     ),
                   ),
                 const SizedBox(height: 14),
+                if (local) ...[
+                  const WindowsDrivePanel(),
+                  const SizedBox(height: 16),
+                ],
                 const DriveSelfCheck(),
               ],
             ),
