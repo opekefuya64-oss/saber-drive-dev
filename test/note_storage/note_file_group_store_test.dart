@@ -187,6 +187,80 @@ void main() {
     },
   );
 
+  test(
+    'misplaced head cannot substitute another path or enter the catalog',
+    () async {
+      final first = await store.commit(path, group(1, [5]), expected: null);
+      final slot = await Directory('${store.directory.path}/notes')
+          .list()
+          .single;
+      final other = await store.commit('/other', group(2, [4]), expected: null);
+      await File('${slot.path}/head.json')
+          .writeAsString(jsonEncode(other.toJson()));
+      await expectLater(store.open(path), throwsFormatException);
+      await expectLater(store.committedHeads().toList(), throwsFormatException);
+      await expectLater(
+        store.commit(path, group(3, [4]), expected: first),
+        throwsFormatException,
+      );
+      expect(await projection().readAsBytes(), [1]);
+      expect((await store.open('/other'))?.noteId, other.noteId);
+    },
+  );
+
+  test(
+    'same version cannot substitute different bytes or a different owner',
+    () async {
+      final first = await store.commit(path, group(1, [5]), expected: null);
+      final other = await store.commit('/other', group(2, [4]), expected: null);
+      for (final invalid in [
+        first.toJson()..['members'] = other.toJson()['members'],
+        first.toJson()..['enrolledAccount'] = 'f' * 64,
+      ]) {
+        await expectLater(
+          store.commit(
+            path,
+            group(2, [5]),
+            expected: NoteSnapshot.fromJson(invalid),
+          ),
+          throwsStateError,
+        );
+      }
+      expect((await store.open(path))?.version, 1);
+      expect(await projection().readAsBytes(), [1]);
+    },
+  );
+
+  test(
+    'large file copies preserve a short final block and share no mutable bytes',
+    () async {
+      final file = File('${directory.path}/input.pdf');
+      final bytes = List<int>.generate(
+        2 * 1024 * 1024 + 7,
+        (i) => (i * 17) & 255,
+      );
+      final expected = sha256.convert(bytes).toString();
+      await file.writeAsBytes(bytes, flush: true);
+      final snapshot = await store.commit(path, [
+        (file: null, bytes: [1]),
+        (file: file, bytes: null),
+      ], expected: null);
+      expect(snapshot.members[1].digest, expected);
+      await file.writeAsBytes([0]);
+      expect(
+        (await sha256.bind(projection('.0').openRead()).first).toString(),
+        expected,
+      );
+      await projection('.0').writeAsBytes([2]);
+      await store.verify(snapshot);
+      expect(await store.member(snapshot, 1).length(), bytes.length);
+      expect(
+        await Directory('${store.directory.path}/staging').list().isEmpty,
+        isTrue,
+      );
+    },
+  );
+
   test('reject another editor holding a stale committed version', () async {
     final old = await store.commit(path, group(1, [5]), expected: null);
     final first = store.commit(path, group(2, [5]), expected: old);

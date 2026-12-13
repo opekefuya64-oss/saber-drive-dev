@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
@@ -294,7 +295,9 @@ class NoteFileGroupStore {
     await _recover(path);
     final previous = await _load(_head(path));
     if (previous?.noteId != expected?.noteId ||
-        previous?.version != expected?.version) {
+        previous?.version != expected?.version ||
+        previous?.enrolledAccount != expected?.enrolledAccount ||
+        previous?.digest != expected?.digest) {
       throw StateError('The note changed after this editor opened it');
     }
     if (previous == null) {
@@ -480,9 +483,9 @@ class NoteFileGroupStore {
     final checked = (digest: digest, length: length);
     final blob = _blob(digest);
     if (!blob.existsSync()) {
-      final staged = await _stageBytes(
-        source?.openRead() ?? Stream.value(bytes!),
-      );
+      final staged = source == null
+          ? await _stageBytes(Stream.value(bytes!))
+          : await _stageFile(source, length);
       try {
         if (!await _matches(staged, checked)) {
           throw const FileSystemException(
@@ -522,7 +525,7 @@ class NoteFileGroupStore {
     SnapshotPart part,
     SnapshotPart? replacing,
   ) async {
-    final staged = await _stageBytes(source.openRead());
+    final staged = await _stageFile(source, part.length);
     try {
       if (!await _matches(staged, part)) {
         throw const FileSystemException('Projected note member changed');
@@ -562,20 +565,64 @@ class NoteFileGroupStore {
     }
   }
 
-  Future<File> _stageBytes(Stream<List<int>> bytes) async {
+  Future<File> _stageBytes(Stream<List<int>> bytes) =>
+      _withStaging((staged) async {
+        final target = await staged.open(mode: FileMode.writeOnly);
+        try {
+          await for (final block in bytes) {
+            await target.writeFrom(block);
+          }
+          await target.flush();
+        } finally {
+          await target.close();
+        }
+      });
+
+  Future<File> _stageFile(File source, int length) {
+    if (length < 1024 * 1024) return _stageBytes(source.openRead());
+    return _withStaging(
+      (staged) => _copyLarge(source.path, staged.path, length),
+    );
+  }
+
+  // Reuse one buffer on a worker instead of scheduling thousands of reads
+  // and writes on the editor isolate. Callers still hash the staged bytes.
+  static Future<void> _copyLarge(String from, String to, int length) =>
+      Isolate.run(() {
+        final input = File(from).openSync();
+        try {
+          final output = File(to).openSync(mode: FileMode.writeOnly);
+          try {
+            final buffer = Uint8List(512 * 1024);
+            var copied = 0;
+            while (copied < length) {
+              final count = input.readIntoSync(buffer);
+              if (count == 0 || copied + count > length) {
+                throw const FileSystemException(
+                  'Attachment changed during copy',
+                );
+              }
+              output.writeFromSync(buffer, 0, count);
+              copied += count;
+            }
+            if (input.lengthSync() != length) {
+              throw const FileSystemException('Attachment changed during copy');
+            }
+            output.flushSync();
+          } finally {
+            output.closeSync();
+          }
+        } finally {
+          input.closeSync();
+        }
+      });
+
+  Future<File> _withStaging(Future<void> Function(File) write) async {
     await _staging.create(recursive: true);
     final staged = File(p.join(_staging.path, _uuid.v4()));
     _liveStaging.add(staged.path);
     try {
-      final target = await staged.open(mode: FileMode.writeOnly);
-      try {
-        await for (final block in bytes) {
-          await target.writeFrom(block);
-        }
-        await target.flush();
-      } finally {
-        await target.close();
-      }
+      await write(staged);
       return staged;
     } catch (_) {
       await _eraseStaging(staged);
@@ -658,11 +705,18 @@ class NoteFileGroupStore {
     return a.indexed.every((entry) => entry.$2 == b[entry.$1]);
   }
 
-  Future<NoteSnapshot?> _load(File file) async => file.existsSync()
-      ? NoteSnapshot.fromJson(
-          jsonDecode(await file.readAsString()) as Map<String, dynamic>,
-        )
-      : null;
+  Future<NoteSnapshot?> _load(File file) async {
+    if (!file.existsSync()) return null;
+    final snapshot = NoteSnapshot.fromJson(
+      jsonDecode(await file.readAsString()) as Map<String, dynamic>,
+    );
+    // A well-formed record in another path's slot must not redirect reads,
+    // adoption, replay or catalog registration to a different note.
+    if (!p.equals(_slot(snapshot.path).path, file.parent.path)) {
+      throw const FormatException('Misplaced note record');
+    }
+    return snapshot;
+  }
 
   File _blob(String digest) => File(p.join(_blobs.path, digest));
   File _head(String path) => File(p.join(_slot(path).path, 'head.json'));
