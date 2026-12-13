@@ -125,8 +125,14 @@ void main() {
       // ignore: avoid_print
       print(row);
       final path = Platform.environment['SABER_PDF_PROBE'];
-      if (path != null)
+      if (path != null) {
         File('$path/course-$count.json').writeAsStringSync('$row\n');
+        // Optional emulator inputs. Export only the synthetic PDF generated
+        // by this test, after the final performance sample has been taken.
+        if (const bool.fromEnvironment('SABER_KEEP_TEST_HANDOUTS')) {
+          await input.copy('$path/Handout-$mib-MiB.pdf');
+        }
+      }
     }, timeout: const Timeout(Duration(minutes: 10)));
   }
 }

@@ -1,0 +1,96 @@
+# Saber Drive Dev 使用与维护
+
+## 先选一个安全的入口
+
+| 你想做的事 | 打开的位置 | 本版实际行为 |
+|---|---|---|
+| 在平板写笔记 | Saber Drive Dev 的主页 | 使用本地可靠保存。不会把正式笔记交给 Drive |
+| 无账号验证保存和 PDF | 设置 → Google Drive test → 运行本机自检 | 用程序生成的一页数学讲义验证归档、恢复、文字及笔迹。无需网络 |
+| 检查平板兼容性 | 同一页 → 检查设备和 Drive 网络 | 只查询本机状态和 Google 公开接口，无文件请求 |
+| 验证真实账号 | 同一页 → Google login → Authorize Drive | 只授予 `drive.file`。本版仅能处理独立样本 |
+| 看看哪里占空间 | 同一页 → 查看本机笔记占用 | 统计文件长度。不会释放或迁移原件 |
+| 验证换机恢复 | 样本同步与恢复 → 重建列表与恢复样本 | 独立读取库先显示缓存。点“从 Drive 重建列表”才访问云端 |
+
+本包名为 `com.adilhanney.saber.drivedev`，启动器显示 **Saber Drive Dev**。应用私有目录与原版分开。安装时如果系统要求卸载原版、清空数据或提示签名不匹配，请停止安装并核对文件。不要把两款应用的自定义笔记路径指向同一目录。同一个库不能同时交给 Nextcloud 与 Google Drive。
+
+### 不登录先检查
+
+1. 打开开发版，进入设置中的 **Google Drive test**。点 **运行本机自检**。整个流程只在临时区工作。
+2. 打开 **查看导出的 PDF**。核对英文可选文字、矩阵手写解答、黄色标记、线条位置。合上预览后点 **打开可编辑副本**，只会把测试数据放进开发版的 `Drive Demo` 文件夹。
+3. 在样本上画一笔，立即按返回。再打开笔记核对末笔。遇到保存错误时先保留编辑器和本地文件，检查剩余空间。
+4. **查看本机笔记占用** 列出正文、附件、预览、版本对象、索引、暂存和其他文件。共享对象按实际文件计一次，正文与可独立读取的附件投影另计。它不计算文件系统块分配、其他应用或独立测试库，扫描过程中发生的保存可能使数字略有变化。
+
+### Google 项目与授权
+
+开发包构建时已传入 Web 客户端的公开标识。优先使用已配置的项目和已预填的标识。无需把密码、验证码、OAuth 令牌、Client secret 或签名私钥交给其他人。若更换构建机，按下面的配置核对原有项目，避免重复注册同一 Android 签名组合。
+
+1. 在 [Google Auth Platform](https://console.cloud.google.com/auth/clients) 选中原项目，核对应用受众、Android 客户端及 Web 客户端。确需全新项目时再用 [Personal 配置入口](https://console.cloud.google.com/auth/overview/personal)。Personal 只有创建者能授权，不能与 External 或 Internal 相互切换。它没有外部测试用户的七天令牌规则，仍可能因撤销授权等事件需要重新登录。[Google 的 Personal 说明](https://support.google.com/cloud/answer/15544987?hl=en)
+2. 在同一项目启用 [Google Drive API](https://console.cloud.google.com/apis/library/drive.googleapis.com)，核对应用仅请求 [drive.file 文件范围](https://developers.google.com/workspace/drive/api/guides/api-specific-auth)。若提示读取全部云盘，不接受该请求。
+3. 核对 Android 包名与开发签名 SHA-1。若提示组合已使用，优先复用或找回原客户端，不能靠删除不明项目解决。
+
+   - 包名为 `com.adilhanney.saber.drivedev`
+   - SHA-1 为 `E5:1F:A2:80:BE:FB:E0:4A:41:A7:49:CA:4F:63:4E:5A:A3:BD:CC:0F`
+4. 同一项目的 **Web application** Client ID 填入开发版的 **Web OAuth client ID**。Android 使用它作为 `serverClientId`，不把私钥放在 APK 里。[Android 插件配置](https://pub.dev/packages/google_sign_in_android)
+5. 在平板点 **Google login**，在系统账号选择器中选择项目创建者账号，再点 **Authorize Drive**。更换项目时先 **Sign out**，保存新的公开标识后完全退出并重开应用。一次服务进程内只初始化一个客户端。
+
+### OPPO 真机验收顺序
+
+每一步都只用 `Saber Drive Dev Tests/Saber_Notes` 中的生成样本，不去修改原版文件或其他云端内容。记录系统版本、网络类型、操作顺序、版本号、错误类别与摘要。公开截图时遮住个人邮箱、文件 ID 和 OAuth 标识。不要截取登录页、令牌或会话链接。
+
+| 场景 | 操作 | 合格条件 |
+|---|---|---|
+| 环境 | 点“检查设备和 Drive 网络”，核对系统账号选择器 | Play 服务包可见且已启用。公开接口可达，并能另行完成真实登录 |
+| 首次授权 | 用同一项目创建者登录，授权后正常退出再启动 | 只申请 `drive.file`。重开后能无提示获取授权，记录 24 小时和超过 7 天后的状态 |
+| 目录与文件 | 连点两次 **Create test folders**，再做两次 **Upload sample**、两次 **Update sample**、一次 **Download and verify** | 目录无重复，同一文件 ID 不变，更新版本递增，下载摘要正确 |
+| 双输出 | 点两次 **生成或更新样本**，让防抖结束或点 **立即同步** | 目标目录各有一个受管源包和 PDF。两种输出可以分开重试。用手机和电脑打开 PDF，检查搜索与放大 |
+| 断网 | 开飞行模式生成样本，同步期间断网并恢复。记录断点与最终回执 | 离线能保存。无手动触发即可重试。恢复同一会话时从服务端已确认偏移继续，最终 ID 和摘要一致 |
+| 后台 | 生成后切换应用、锁屏，分别测试普通退出和系统回收 | 记录每次实际完成时间、联网及电池策略。失败时重开应用能从日志继续。系统强制停止单独记录 |
+| 外部更改 | 仅改名、挪动或回收测试文件，下次尝试更新 | 显示冲突，保留两端，不静默新建替代物或覆盖外部变化 |
+| 双客户端竞态 | 两个隔离客户端仅对牺牲样本交错最终提交 | 保留元数据版本、修订、摘要与最终响应。无充分证据时维持单写入端 |
+| 新安装恢复 | 在另一台空白测试设备或全新隔离测试安装中登录同一账号 | 不复制旧索引即可重建列表。点击后按需恢复、断网重开、正文附件和笔迹均可读。严禁通过清除正在使用的应用来模拟 |
+
+设备检查只查询 [Play 服务包的可见状态](https://developer.android.com/training/package-visibility/declaring)、[应用后台限制](https://developer.android.com/reference/android/app/ActivityManager#isBackgroundRestricted())、[省电状态](https://developer.android.com/reference/android/os/PowerManager#isIgnoringBatteryOptimizations(java.lang.String)) 以及 [Drive v3 公开服务描述](https://developers.google.com/workspace/drive/api/reference/rest/v3)。它无法证明 Play 服务完整可用、账号有授权或 ColorOS 会准时执行任务。检查不会修改电池权限、网络、系统签名或安全设置。
+
+## 故障与迁移
+
+- **认证异常**。回到设置重新登录并授权同一账号。不要把别的账号指向同一库。Personal 不能用第二个真实账号验收跨账号操作。
+- **空间不足**。确认本机及 Drive 的剩余容量。大文件首次导入可能同时存在底稿投影和不可变对象，上传及恢复另有暂存。暂停后任务仍在，避免清除应用数据。
+- **远端冲突**。暂停主设备的样本同步，保留本地副本，在 Drive 里另行保存当前远端版本和修订信息。先比较源包、PDF 及最后确认的摘要。未提供强制覆盖按钮或自动合并。只有核对并备份双方、选定唯一主设备后才考虑恢复写入。云端改名可能产生空目录，不会自动删旧目录。
+- **本地冲突**。不要删除 `.saber-local-versions`、数字附件或 SQLite 的 WAL。关闭应用前确认是否仍有未保存编辑。保全整个目录后再处理。检测到未知文件内容时保留日志并隔离冲突。其他笔记仍可恢复。数据库丢失时可以从已发布的 head 补建本地条目。数据库损坏或版本过新时不自动清空，以免遗失未确认的上传会话。
+- **手动删除**。仅处理明确发起的操作。完成后同名新笔记使用新身份。隐藏版本对象可继续保留，手动删除不能视为安全擦除或立即回收所有空间。确认前不自动清除笔记正本或历史对象。
+- **换机**。先在原主设备核对源包和 PDF 均已确认，保留独立备份，再停写。在新设备只读重建、下载并核验后才能切换主设备。当前开发包只支持合成样本云端验证，不能用它替代个人数据备份。
+
+## 从源码构建
+
+固定上游 `4f965d627ece57d2dcf9c7488a6bd5b7eae30ce0`。Flutter 子模块提交 `7ba05ddf9b7af365a5d690bd7c42718d74a17a75` 对应 Flutter 3.50.2 和 Dart 3.14.2。其余环境采用 JDK 21、Gradle 9.5.0、Android compileSdk 37、Build Tools 36.0.0、NDK 28.2.13676358、CMake 3.22.1、Rust 1.97.1。Android 目标包括 armv7、aarch64、x86_64。优先使用本机已配套的开发目录和隔离环境。源码 ZIP 不含 Flutter SDK、第三方二进制缓存、签名库或密码。
+
+为保持直接升级能力，继续使用同一开发证书。构建进程从安全的环境注入 `SABER_DRIVE_KEYSTORE` 和 `SABER_DRIVE_STORE_PASSWORD`，默认别名 `saber-drive-dev`。另支持未纳入版本控制的 `android/key.properties`。未设置签名时不要用随机新证书冒充可升级发行包。已有本机的签名材料留在原位置，不能推送到仓库。
+
+```sh
+flutter --version
+flutter pub get --enforce-lockfile
+dart analyze lib test scripts
+flutter build apk --release --build-number=138004
+```
+
+设置页允许本机填写 Web Client ID。需要预填时，构建命令可再加 `--dart-define=SABER_DRIVE_WEB_CLIENT_ID=<公开的Web客户端ID>`。构建开发包不传正式库开关。输出为 `build/app/outputs/flutter-apk/app-release.apk`。验证证书后，在目标明确且已授权的单台测试设备上用系统安装器升级，无需卸载。
+
+```sh
+apksigner verify --verbose --print-certs app-release.apk
+adb -s <测试设备序列号> install -r app-release.apk
+```
+
+## 继续验证
+
+固定 Linux 字体、Ghostscript 与运行顺序见 [PDF 验证](drive-phase-3-pdf.md)。下面的脚本使用测试临时区，后两项大文件验证需要足够空闲空间。正式库测试单独运行，只在未提供 OAuth 标识的 Flutter 测试进程启用模拟写入，不能把测试开关带到实际 APK。
+
+```sh
+flutter test --no-pub --concurrency=2 --reporter=expanded
+flutter test --no-pub test/drive test/drive_pdf test/note_storage test/editor_save_generation_repro_test.dart
+flutter test --no-pub --dart-define=SABER_DRIVE_ACCEPTED=true scripts/phase6_offline_writer_probe.dart
+dart run scripts/phase4_process_probe.dart
+flutter test --no-pub scripts/phase3_course_probe.dart
+flutter test --no-pub scripts/phase4_restore_probe.dart
+```
+
+第三方依赖和版权声明沿用上游。测试对已锁定的 `google_sign_in_platform_interface` 3.1.0 显式声明开发依赖，模拟 OS 边界，不给发布包增加授权范围。
