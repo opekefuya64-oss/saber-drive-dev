@@ -16,6 +16,7 @@ import 'package:saber/data/note_storage/note_file_group_store.dart';
 import 'package:saber/data/note_storage/note_source_archive.dart';
 import 'package:saber/data/note_storage/note_source_reader.dart';
 import 'package:saber/data/note_storage/snapshot_document.dart';
+import 'package:saber_file_digest/saber_file_digest.dart';
 import 'package:uuid/uuid.dart';
 
 /// Only app-generated inputs are used here. This verification works without
@@ -209,9 +210,32 @@ abstract final class DriveDemo {
     }
   }
 
+  // Exercise the actual Android plugin across two block boundaries. The
+  // reference checksums come from an independent implementation (hashlib).
+  static Future<bool> _checkDigest(Directory scratch) async {
+    if (!Platform.isAndroid) return false;
+    final sample = File(p.join(scratch.path, 'digest.bin'));
+    final bytes = Uint8List(524291);
+    for (var i = 0; i < 524288; i++) {
+      bytes[i] = i & 255;
+    }
+    bytes.setAll(524288, const [97, 98, 99]);
+    await sample.writeAsBytes(bytes);
+    final actual = await androidFileDigest(sample, withMd5: true);
+    await sample.delete();
+    if (actual == null) return false;
+    if (actual.sha256 !=
+            '0141ca1555fde2794f5ab74ccb92488fe4d0bc219b8e839d26dad16c99a5890a' ||
+        actual.md5 != '7b65d8e64acde44247b0d70105386be6') {
+      throw const FormatException('Incorrect Android digest');
+    }
+    return true;
+  }
+
   static Future<DemoCheck> check(Directory privateCache) async {
     final scratch = await privateCache.createTemp('saber-demo-');
     try {
+      final nativeVerified = await _checkDigest(scratch);
       final writer = NoteFileGroupStore(
         Directory(p.join(scratch.path, 'writer')),
       );
@@ -270,6 +294,7 @@ abstract final class DriveDemo {
           archive.lengthSync(),
           pdf.lengthSync(),
           page.strokes.length,
+          nativeVerified,
         );
       } finally {
         editor.dispose();
@@ -290,12 +315,14 @@ class DemoCheck {
     this.sourceLength,
     this.pdfLength,
     this.strokes,
+    this.nativeVerified,
   );
   final Directory _scratch;
   final NoteFileGroupStore store;
   final NoteSnapshot snapshot;
   final File pdf;
   final int sourceLength, pdfLength, strokes;
+  final bool nativeVerified;
   Future<void> dispose() async {
     if (_scratch.existsSync()) await _scratch.delete(recursive: true);
   }

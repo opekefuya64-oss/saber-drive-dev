@@ -5,6 +5,7 @@ import 'dart:isolate';
 
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
+import 'package:saber_file_digest/saber_file_digest.dart';
 import 'package:uuid/uuid.dart';
 
 part 'note_directory_move.dart';
@@ -607,10 +608,14 @@ class NoteFileGroupStore {
     return Isolate.run(() => sha256.convert(bytes).toString());
   }
 
-  static Future<String> _hash(File file) async => Isolate.run(() async {
-    final digest = await sha256.bind(file.openRead()).first;
-    return digest.toString();
-  });
+  static Future<String> _hash(File file) async {
+    final native = await androidFileDigest(file);
+    if (native != null) return native.sha256;
+    return Isolate.run(() async {
+      final digest = await sha256.bind(file.openRead()).first;
+      return digest.toString();
+    });
+  }
 
   static Future<bool> _matches(
     File file,

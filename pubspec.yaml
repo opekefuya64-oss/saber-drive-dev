@@ -66,6 +66,8 @@ dependencies:
   intl: any
 
   crypto: ^3.0.2
+  saber_file_digest:
+    path: packages/saber_file_digest
   encrypt: ^5.0.1
   uuid: ^4.6.0
   sqlite3: 3.3.3

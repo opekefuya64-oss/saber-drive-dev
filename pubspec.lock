@@ -1654,6 +1654,13 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "0.28.0"
+  saber_file_digest:
+    dependency: "direct main"
+    description:
+      path: "packages/saber_file_digest"
+      relative: true
+    source: path
+    version: "0.1.0"
   saver_gallery:
     dependency: "direct main"
     description:

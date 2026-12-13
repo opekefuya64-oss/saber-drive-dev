@@ -94,7 +94,8 @@ class _DriveSelfCheckState extends State<DriveSelfCheck>
               result == null
                   ? '用内置讲义验证保存、PDF 导出和源包恢复。无需登录，不会读取已有笔记。'
                   : '已验证 1 页 PDF 的可搜索文字、${result.strokes} 条笔迹与高亮、附件和文件组摘要。'
-                        '\n源包 ${driveSize(result.sourceLength)}  ·  PDF ${driveSize(result.pdfLength)}  ·  仅在本机运行',
+                        '\n源包 ${driveSize(result.sourceLength)}  ·  PDF ${driveSize(result.pdfLength)}  ·  仅在本机运行'
+                        '${result.nativeVerified ? '\nAndroid 大文件校验通过' : ''}',
             ),
             const SizedBox(height: 10),
             if (_busy) const LinearProgressIndicator(),

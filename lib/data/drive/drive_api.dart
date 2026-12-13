@@ -7,6 +7,7 @@ import 'dart:math';
 import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/io_client.dart';
+import 'package:saber_file_digest/saber_file_digest.dart';
 
 const driveScope = 'https://www.googleapis.com/auth/drive.file';
 const driveFolderMime = 'application/vnd.google-apps.folder';
@@ -85,8 +86,13 @@ class DriveFingerprint {
   final String sha256Hex;
   final String md5Hex;
 
-  static Future<DriveFingerprint> ofFile(String path) =>
-      Isolate.run(() => DriveFingerprint.read(File(path).openRead()));
+  static Future<DriveFingerprint> ofFile(String path) async {
+    final native = await androidFileDigest(File(path), withMd5: true);
+    if (native != null) {
+      return DriveFingerprint(native.size, native.sha256, native.md5!);
+    }
+    return Isolate.run(() => DriveFingerprint.read(File(path).openRead()));
+  }
 
   static Future<DriveFingerprint> read(Stream<List<int>> bytes) async {
     final shaResult = _DigestSink();
