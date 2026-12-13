@@ -164,7 +164,7 @@ class _Exercise {
     account: seed.noteId,
     library: DriveSpace.sample.key,
   );
-  late final remote = _Receiver(folder, mib);
+  late final remote = CourseReceiver(folder, mib, holdFirstTransfer: true);
   late final api = DriveApi(
     MockClient(remote.handle),
     ({rejectedToken}) async => 'test-only',
@@ -282,15 +282,13 @@ class _Exercise {
       }
       final extract = await folder.createTemp('unpack-');
       final parts = await readSnapshotSba(
-        (remote.source as _Received).file,
+        remote.sourceFile,
         extract,
         expectedDigest: latest.digest,
       );
       final restored = await SnapshotDocument.read(parts);
       _check(_count(restored) == strokes, 'lost strokes');
-      final doc = await PdfDocument.openFile(
-        (remote.pdf as _Received).file.path,
-      );
+      final doc = await PdfDocument.openFile(remote.pdfFile.path);
       try {
         final text = await doc.pages.first.loadText();
         _check(
@@ -343,11 +341,14 @@ class _Received extends SimFile {
   };
 }
 
-class _Receiver extends SimDrive {
-  new(this.folder, this.mib);
+class CourseReceiver extends SimDrive {
+  new(this.folder, this.mib, {required this.holdFirstTransfer});
   final Directory folder;
   final int mib;
-  late _Received target;
+  final bool holdFirstTransfer;
+  File get sourceFile => (source as _Received).file;
+  File get pdfFile => (pdf as _Received).file;
+  late _Received _target;
   late RandomAccessFile sink;
   late int total;
   var offset = 0, bytes = 0;
@@ -365,7 +366,7 @@ class _Receiver extends SimDrive {
         final body = jsonDecode(request.body) as Map;
         final id = body['id'] as String? ?? request.url.pathSegments.last;
         final previous = files[id];
-        target = _Received(
+        _target = _Received(
           id,
           body['name'] as String,
           (body['parents'] as List?)?.single as String? ?? previous!.parent,
@@ -376,7 +377,7 @@ class _Receiver extends SimDrive {
         total = int.parse(request.headers['X-Upload-Content-Length']!);
         session = result.headers['location']!;
         offset = 0;
-        sink = await target.file.open(mode: FileMode.write);
+        sink = await _target.file.open(mode: FileMode.write);
       }
       return result;
     }
@@ -391,11 +392,11 @@ class _Receiver extends SimDrive {
     );
     if (offset == 0)
       _mark(
-        'transfer n=$sessions role=${target.tags["saberPhase1"]} v=${target.tags["saberVersion"]} bytes=$total',
+        'transfer n=$sessions role=${_target.tags["saberPhase1"]} v=${_target.tags["saberVersion"]} bytes=$total',
       );
     // A fixed delay per chunk for the initial transfer keeps the gestures
     // inside a known interval. It is not a throughput measurement.
-    if (sessions == 1)
+    if (holdFirstTransfer && sessions == 1)
       await Future<void>.delayed(Duration(milliseconds: 24000 ~/ mib));
     await sink.writeFrom(data);
     offset = end;
@@ -404,19 +405,19 @@ class _Receiver extends SimDrive {
     if (offset < total)
       return http.Response('', 308, headers: {'range': 'bytes=0-${end - 1}'});
     await sink.close();
-    target.hash = await DriveFingerprint.ofFile(target.file.path);
+    _target.hash = await DriveFingerprint.ofFile(_target.file.path);
     _check(
-      target.hash.size == total &&
-          target.hash.sha256Hex == target.tags['saberSha256'],
+      _target.hash.size == total &&
+          _target.hash.sha256Hex == _target.tags['saberSha256'],
       'digest',
     );
-    files[target.id] = target;
+    files[_target.id] = _target;
     commits++;
     _mark('receive n=$sessions total=$total chunks=$chunks');
     return http.Response.bytes(
-      utf8.encode(jsonEncode(target.metadata)),
+      utf8.encode(jsonEncode(_target.metadata)),
       200,
-      headers: {'etag': target.etag, 'content-type': 'application/json'},
+      headers: {'etag': _target.etag, 'content-type': 'application/json'},
     );
   }
 }
