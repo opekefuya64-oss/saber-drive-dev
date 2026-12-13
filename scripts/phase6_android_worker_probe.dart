@@ -1,6 +1,7 @@
 // Standalone, synthetic Android harness. The Gradle target has its own
 // applicationId. The ordinary app never imports this file or these fakes.
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:http/testing.dart';
@@ -13,6 +14,7 @@ import 'package:saber/data/drive/drive_tree.dart';
 import 'package:saber/data/drive/drive_workspace.dart';
 import 'package:saber/data/drive/queued_drive_sample.dart';
 import 'package:saber/data/flavor_config.dart';
+import 'package:saber/data/note_storage/note_metadata_index.dart';
 import 'package:saber/data/tools/stroke_properties.dart';
 import 'package:workmanager/workmanager.dart';
 
@@ -23,6 +25,7 @@ import '../test/utils/simulated_drive.dart';
 const _vault = AndroidDriveBindingVault();
 const _package = 'com.adilhanney.saber.drivedev.workerprobe';
 const _project = DriveProbePlatform.project;
+const _prepareProbe = bool.fromEnvironment('SABER_PREPARATION_PROBE');
 
 void _require(bool value, String stage) {
   if (!value) throw StateError('Worker probe failed at $stage');
@@ -38,6 +41,35 @@ Future<Directory> _support() async {
     'isolation',
   );
   return Directory('${dir.path}/drive-phase-1').create(recursive: true);
+}
+
+Directory _deliveries(DriveWorkspace workspace) =>
+    Directory('${workspace.store.directory.path}/deliveries');
+
+// Set up the durable state of a stopped producer. WorkManager must actually
+// wait out the lease and recover the interrupted job in its own engine.
+Future<void> _seedPreparation(DriveWorkspace workspace) async {
+  final db = workspace.openIndex();
+  try {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final claim = db.claim(workspace.library, now, output: NoteOutput.source)!;
+    _require(
+      db.checkpoint(claim, {'draft': true, 'prepareLease': claim.lease}, now),
+      'lease',
+    );
+    final directory = await Directory(
+      '${_deliveries(workspace).path}/prepare-${claim.operationId}-${claim.lease}',
+    ).create(recursive: true);
+    final file = File('${directory.path}/prepared');
+    await file.writeAsBytes(Uint8List(1024 * 1024), flush: true);
+    _require(db.claim(workspace.library, now) == null, 'live lease');
+    debugPrint(
+      'SABER_PROBE seededBytes=${await file.length()} '
+      'activeBlocked=true leaseSeconds=${NoteMetadataIndex.leaseTime.inSeconds}',
+    );
+  } finally {
+    db.close();
+  }
 }
 
 Future<void> main() async {
@@ -68,6 +100,11 @@ Future<void> main() async {
   await workspace.generate();
   await workspace.requestNow();
   _require((await workspace.status()).jobs.length == 2, 'outbox');
+  var delay = const Duration(seconds: 25);
+  if (_prepareProbe) {
+    await _seedPreparation(workspace);
+    delay = NoteMetadataIndex.leaseTime + const Duration(seconds: 10);
+  }
   final work = Workmanager();
   await work.initialize(_dispatch);
   await work.registerOneOffTask(
@@ -78,9 +115,9 @@ Future<void> main() async {
       'space': DriveSpace.sample.key,
       'sender': pid,
     },
-    initialDelay: const Duration(seconds: 25),
+    initialDelay: delay,
   );
-  debugPrint('SABER_PROBE armed pid=$pid jobs=2 delay=25s');
+  debugPrint('SABER_PROBE armed pid=$pid jobs=2 delay=${delay.inSeconds}s');
 }
 
 @pragma('vm:entry-point')
@@ -142,6 +179,17 @@ void _dispatch() {
         remote.pdf.bytes.length > 1000 && remote.source.bytes.length > 1000,
         'payloads',
       );
+      if (_prepareProbe) {
+        final head = await workspace.store.open(DriveWorkspace.demoPath);
+        await workspace.store.verify(head!);
+        _require(
+          head.digest == remote.source.tags['saberGroup'] &&
+              head.digest == remote.pdf.tags['saberGroup'] &&
+              await _deliveries(workspace).list(followLinks: false).isEmpty,
+          'partial preparation recovery',
+        );
+        debugPrint('SABER_PROBE scratchEmpty=true groupVerified=true');
+      }
       await _vault.clear();
       _require(await _vault.read() == null, 'logout');
       debugPrint(
