@@ -1,5 +1,9 @@
 # <img src="https://github.com/saber-notes/saber/raw/main/assets/icon/icon.png" width="30" height="30" alt="Logo"> Saber
 
+> **Saber Drive Dev** is a local Android development branch with its own application ID and signing certificate. The store badges below link to upstream Saber. See the [build and device guide](docs/drive-operations.md) and [integration report](docs/drive-phase-6.md) in Chinese.
+>
+> This build limits Drive tests to generated samples in a separate folder. Automatic uploads of personal notes are disabled. Automatic offloading has not been implemented. Keep a separate local library and backup.
+
 [<img src='https://github.com/saber-notes/saber/blob/main/assets_raw/badges/google-play-badge.svg'
     alt='Get it on Google Play'
     height=50>][google_play]

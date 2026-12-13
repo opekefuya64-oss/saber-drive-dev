@@ -2,6 +2,8 @@
 
 ## 先选一个安全的入口
 
+使用版本号 **138007** 的开发包。138006 在 Android 15 模拟器中写完立即按 Home 时曾发生渲染线程崩溃。请保留原版安装，只用同一开发证书的新包覆盖升级旧开发版。
+
 | 你想做的事 | 打开的位置 | 本版实际行为 |
 |---|---|---|
 | 在平板写笔记 | Saber Drive Dev 的主页 | 使用本地可靠保存。不会把正式笔记交给 Drive |
@@ -35,7 +37,7 @@
 
 ### OPPO 真机验收顺序
 
-每一步都只用 `Saber Drive Dev Tests/Saber_Notes` 中的生成样本，不去修改原版文件或其他云端内容。记录系统版本、网络类型、操作顺序、版本号、错误类别与摘要。公开截图时遮住个人邮箱、文件 ID 和 OAuth 标识。不要截取登录页、令牌或会话链接。
+每一步都只用 `Saber Drive Dev Tests` 中的生成样本，不去修改原版文件或其他云端内容。记录系统版本、网络类型、操作顺序、版本号、错误类别与摘要。公开截图时遮住个人邮箱、文件 ID 和 OAuth 标识。不要截取登录页、令牌或会话链接。
 
 | 场景 | 操作 | 合格条件 |
 |---|---|---|
@@ -46,12 +48,31 @@
 | 断网 | 开飞行模式生成样本，同步期间断网并恢复。记录断点与最终回执 | 离线能保存。无手动触发即可重试。恢复同一会话时从服务端已确认偏移继续，最终 ID 和摘要一致 |
 | 后台 | 生成后切换应用、锁屏，分别测试普通退出和系统回收 | 记录每次实际完成时间、联网及电池策略。失败时重开应用能从日志继续。系统强制停止单独记录 |
 | 外部更改 | 仅改名、挪动或回收测试文件，下次尝试更新 | 显示冲突，保留两端，不静默新建替代物或覆盖外部变化 |
-| 双客户端竞态 | 两个隔离客户端仅对牺牲样本交错最终提交 | 保留元数据版本、修订、摘要与最终响应。无充分证据时维持单写入端 |
+| 双客户端竞态 | 点 **测试双会话提交（新建独立样本）** | 查看两个会话交错后的版本、修订、摘要与响应。始终维持单写入端 |
 | 新安装恢复 | 在另一台空白测试设备或全新隔离测试安装中登录同一账号 | 不复制旧索引即可重建列表。点击后按需恢复、断网重开、正文附件和笔迹均可读。严禁通过清除正在使用的应用来模拟 |
 
 设备检查只查询 [Play 服务包的可见状态](https://developer.android.com/training/package-visibility/declaring)、[应用后台限制](https://developer.android.com/reference/android/app/ActivityManager#isBackgroundRestricted())、[省电状态](https://developer.android.com/reference/android/os/PowerManager#isIgnoringBatteryOptimizations(java.lang.String)) 以及 [Drive v3 公开服务描述](https://developers.google.com/workspace/drive/api/reference/rest/v3)。它无法证明 Play 服务完整可用、账号有授权或 ColorOS 会准时执行任务。检查不会修改电池权限、网络、系统签名或安全设置。
 
+### 如何解读双会话提交检查
+
+除了常规的 `Saber Drive Dev Tests/Saber_Notes`，双会话检查单独使用 `Saber Drive Dev Tests/Commit checks`。每次点击只创建一份全新的几十字节文件，使用两个独立 HTTP 客户端和上传会话。两个会话看见同一版本，有强 ETag 时都在 PATCH 创建会话时发送 `If-Match`。先完成 A，再次核对来源、操作标识和摘要，再尝试较晚完成 B。两个 PUT 的行为与实际上传一致。按钮不接受任意文件 ID。测试文件留在原处，不删除、不重用、不在失败后自动补写。
+
+- 两次提交都被接受且正文成为 B，说明本次旧会话能够覆盖较早完成的 A。
+- 有强 ETag 且旧会话返回 HTTP 412，重新读取仍为 A，只能说明本次观测到拒绝。没有强 ETag、提示会话失效或得到其他异常时结论仍不确定。
+- 发现第三方内容或修订跳变时停止。任何单次观察都无法证明分布式原子性，不能用它解除单设备编辑边界。
+
+## 保存与后台切换
+
+编辑器不依赖缩略图来确认正文。当前台窗口消失时，后台保存仍然写入本地正文和附件。如果图形上下文已不可用，待编辑器返回前台后再补缩略图。操作系统若在返回前结束进程，本次缩略图可能仍显示旧内容。以实际打开并核验的笔记为准。
+
+源包生成和普通矢量笔迹叠加可由后台任务处理。图片、富文本或纹理铅笔等需要 Flutter 渲染的图层会显示“需要前台渲染”。已生成的完整文件可继续断点上传。还没有完整阅读版时，保留任务及其版本，回到前台再处理，不用缺图的 PDF 替代。
+
+在真实平板上分别测两种退出方式。先写一笔，立即按返回并重开。再写一笔，立即按 Home，等待几秒后返回。检查末笔、缩略图和两个版本的状态。强行停止、系统回收、从最近任务划掉和锁屏是不同场景，不能互相代替。
+
 ## 故障与迁移
+
+- **提示修改未保存**。保留当前页面和本机文件。检查存储空间和是否切换过库，排除问题后点保存重试。不要清除数据、卸载、强退或在其他设备继续编辑。
+- **提示本机已保存但索引或队列异常**。文件组已经落盘。普通的数据库事务中断可在重新启动和回到前台时补登记。数据库版本过新或损坏需要保全目录再排查。这个提示也能在本次运行的“查看本机笔记占用”中看到。
 
 - **认证异常**。回到设置重新登录并授权同一账号。不要把别的账号指向同一库。Personal 不能用第二个真实账号验收跨账号操作。
 - **空间不足**。确认本机及 Drive 的剩余容量。大文件首次导入可能同时存在底稿投影和不可变对象，上传及恢复另有暂存。暂停后任务仍在，避免清除应用数据。
@@ -70,7 +91,7 @@
 flutter --version
 flutter pub get --enforce-lockfile
 dart analyze lib test scripts
-flutter build apk --release --build-number=138004
+flutter build apk --release --build-number=138007
 ```
 
 设置页允许本机填写 Web Client ID。需要预填时，构建命令可再加 `--dart-define=SABER_DRIVE_WEB_CLIENT_ID=<公开的Web客户端ID>`。构建开发包不传正式库开关。输出为 `build/app/outputs/flutter-apk/app-release.apk`。验证证书后，在目标明确且已授权的单台测试设备上用系统安装器升级，无需卸载。
@@ -80,6 +101,10 @@ apksigner verify --verbose --print-certs app-release.apk
 adb -s <测试设备序列号> install -r app-release.apk
 ```
 
+Android 校验组件 `packages/saber_file_digest` 随源码提供，没有引入第三方原生库或新权限。使用系统 MessageDigest，在单独的后台任务队列中顺序读取 256 KiB 数据块。支持的设备可在离线自检中看到“Android 大文件校验通过”。没有对应插件的引擎沿用 Dart 流式校验。有校验错误会中止，无法用空结果标记成功。
+
+在 Windows 只构建 APK 时，如果其他桌面平台的生成步骤要求符号链接，可在当前构建终端临时设置 `$env:FLUTTER_WINDOWS='false'`、`$env:FLUTTER_LINUX='false'` 和 `$env:FLUTTER_MACOS='false'`。无需改变系统开发者模式。源码 ZIP 展开了仓库内的 12 个符号链接，不带上游的示例签名文件。精确 Git 历史可在本机分支查看，另提供以固定上游为前提的增量 Git bundle。
+
 ## 继续验证
 
 固定 Linux 字体、Ghostscript 与运行顺序见 [PDF 验证](drive-phase-3-pdf.md)。下面的脚本使用测试临时区，后两项大文件验证需要足够空闲空间。正式库测试单独运行，只在未提供 OAuth 标识的 Flutter 测试进程启用模拟写入，不能把测试开关带到实际 APK。
@@ -88,9 +113,32 @@ adb -s <测试设备序列号> install -r app-release.apk
 flutter test --no-pub --concurrency=2 --reporter=expanded
 flutter test --no-pub test/drive test/drive_pdf test/note_storage test/editor_save_generation_repro_test.dart
 flutter test --no-pub --dart-define=SABER_DRIVE_ACCEPTED=true scripts/phase6_offline_writer_probe.dart
+flutter test --no-pub test/android_file_digest_test.dart
 dart run scripts/phase4_process_probe.dart
 flutter test --no-pub scripts/phase3_course_probe.dart
 flutter test --no-pub scripts/phase4_restore_probe.dart
 ```
 
 第三方依赖和版权声明沿用上游。测试对已锁定的 `google_sign_in_platform_interface` 3.1.0 显式声明开发依赖，模拟 OS 边界，不给发布包增加授权范围。
+
+## 从交付包追溯源码
+
+完整包解压到独立空目录后打开 `Saber-Drive-Dev.html`。保留同级文件及 `docs` 子目录。`Saber-SHA256.txt` 按相对路径列出每个文件的 SHA-256。可以从解压目录运行 `sha256sum -c Saber-SHA256.txt`，或在 PowerShell 中运行以下只读检查。
+
+```powershell
+Get-Content -LiteralPath .\Saber-SHA256.txt | ForEach-Object {
+    $expected, $relative = $_ -split '  ', 2
+    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $relative).Hash -ne $expected) {
+        throw "校验不符 $relative"
+    }
+}
+```
+
+`Saber-Drive-Dev-Source.zip` 可独立阅读。需要逐个追溯提交时，先使用一份含固定上游提交的独立克隆，再按下列顺序核对和导入增量包。新建的引用只在本机，不推送也不覆盖当前分支。示例假定交付文件就在克隆目录的上一级。
+
+```sh
+git cat-file -t 4f965d627ece57d2dcf9c7488a6bd5b7eae30ce0
+git bundle verify ../Saber-Drive-Dev.bundle
+git bundle list-heads ../Saber-Drive-Dev.bundle
+git fetch ../Saber-Drive-Dev.bundle refs/heads/saber-drive-dev:refs/heads/saber-drive-reviewed
+```

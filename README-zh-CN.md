@@ -1,5 +1,9 @@
 # <img src="https://github.com/saber-notes/saber/raw/main/assets/icon/icon.png" width="30" height="30" alt="Logo"> Saber
 
+> **本地分支 Saber Drive Dev** 使用独立的 Android 包名和开发签名。下列商店链接指向上游原版。请先阅读[安装、构建与真机验收手册](docs/drive-operations.md)和[集成验证报告](docs/drive-phase-6.md)。
+>
+> 开发版只允许在专用 Drive 测试目录使用合成样本。私人笔记自动上传保持关闭，尚未实现自动卸载。请保留单独的笔记目录和备份。
+
 [<img src='https://github.com/saber-notes/saber/blob/main/assets_raw/badges/google-play-badge.svg'
     alt='Get it on Google Play'
     height=50>][google_play]
