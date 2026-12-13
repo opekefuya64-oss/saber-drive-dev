@@ -1487,8 +1487,15 @@ class EditorState extends State<Editor> {
   }
 
   Future<bool> importPdfFromFilePath(String path) async {
-    final pdfDocument = await coreInfo.assetCache.pdfDocumentCache.load(path);
-    if (pdfDocument.pages.isEmpty) {
+    final book = coreInfo;
+    final pdfDocument = await book.assetCache.pdfDocumentCache.load(path);
+    if (_disposing ||
+        _leaving ||
+        !identical(book, coreInfo) ||
+        !_sameLibrary ||
+        book.readOnly ||
+        book.assetCache.pdfDocumentCache.isDisposed ||
+        pdfDocument.pages.isEmpty) {
       return false;
     }
 

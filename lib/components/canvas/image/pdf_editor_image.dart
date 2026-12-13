@@ -16,6 +16,7 @@ class PdfEditorImage extends EditorImage {
   File? _committedFile;
 
   final _pdfDocument = ValueNotifier<PdfDocument?>(null);
+  var _disposed = false;
 
   static final log = Logger('PdfEditorImage');
 
@@ -133,6 +134,7 @@ class PdfEditorImage extends EditorImage {
 
   @override
   Future<void> firstLoad() async {
+    if (_disposed || _pdfDocument.value != null) return;
     assert(srcRect.isEmpty);
     assert(!naturalSize.isEmpty);
 
@@ -144,11 +146,14 @@ class PdfEditorImage extends EditorImage {
     }
 
     assert(id != -1, 'id must be set before firstLoad is called');
-    _pdfDocument.value ??= await assetCache.pdfDocumentCache.load(
+    final doc = await assetCache.pdfDocumentCache.load(
       pdfFile?.path ?? 'inline_pdf_$id.pdf',
       pdfBytes: pdfBytes,
+      pageIndex: pdfPage,
     );
-    await _pdfDocument.value!.pages[pdfPage].ensureLoaded();
+    if (!_disposed && !assetCache.pdfDocumentCache.isDisposed) {
+      _pdfDocument.value = doc;
+    }
   }
 
   @override
@@ -158,20 +163,29 @@ class PdfEditorImage extends EditorImage {
   Future<bool> loadOut() async => await super.loadOut();
 
   @override
-  Future<void> precache(BuildContext context) async {
-    if (_pdfDocument.value != null) return;
+  Future<void> precache(BuildContext context) => firstLoad();
 
-    final completer = Completer<void>();
-
-    void onDocumentSet() {
-      if (_pdfDocument.value == null) return;
-      if (completer.isCompleted) return;
-      completer.complete();
-      _pdfDocument.removeListener(onDocumentSet);
+  // Older imports could save the first PDF page's dimensions on every sheet.
+  // Keep that background in the frame in which the user drew their strokes.
+  // Correctly measured and reordered pages use pdfrx's ordinary rendering.
+  @visibleForTesting
+  PdfPageViewSizeCallback? legacyFrame(PdfDocument document) {
+    final stored = naturalSize;
+    if (pdfPage == 0 ||
+        stored.isEmpty ||
+        stored != document.pages.first.size ||
+        stored.aspectRatio == document.pages[pdfPage].size.aspectRatio) {
+      return null;
     }
-
-    _pdfDocument.addListener(onDocumentSet);
-    return completer.future;
+    return (bounds, page, rotation) {
+      // Same 300 dpi bound as PdfPageView. Do not resample the attachment or
+      // change any saved coordinates or PDF export dimensions.
+      final scale = min(
+        300 / 72,
+        min(bounds.width / stored.width, bounds.height / stored.height),
+      );
+      return stored * scale;
+    };
   }
 
   @override
@@ -193,6 +207,7 @@ class PdfEditorImage extends EditorImage {
             document: pdfDocument,
             // [PdfPageView.pageNumber] starts at 1 not 0
             pageNumber: pdfPage + 1,
+            pageSizeCallback: isBackground ? legacyFrame(pdfDocument) : null,
             decoration: const BoxDecoration(),
           ),
         );
@@ -223,6 +238,7 @@ class PdfEditorImage extends EditorImage {
 
   @override
   void dispose() {
+    _disposed = true;
     pdfBytes = null;
     _pdfDocument.dispose();
     super.dispose();
