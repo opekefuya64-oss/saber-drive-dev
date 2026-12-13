@@ -201,6 +201,22 @@ void main() {
           expect(saved.pages.first.strokes, hasLength(editAtExit ? 2 : 1));
           expect(saved.committedSnapshot?.version, editAtExit ? 2 : 1);
           saved.dispose();
+          final preview = FileManager.getFile('$path${Editor.extension}.p');
+          expect(
+            preview.existsSync(),
+            isTrue,
+            reason: 'Missing library preview',
+          );
+          expect((await preview.readAsBytes()).take(8), [
+            137,
+            80,
+            78,
+            71,
+            13,
+            10,
+            26,
+            10,
+          ]);
         });
         await tester.pumpAndSettle();
         expect(find.byType(Editor), findsNothing);

@@ -1102,7 +1102,7 @@ class EditorState extends State<Editor> {
         history.markSaved(captured);
         if (_saveChangedSince(captured)) continue;
 
-        if (mounted && !_disposing && !_leaving) {
+        if (mounted && !_disposing) {
           await _writePreview(filePath, captured);
           if (_saveChangedSince(captured)) continue;
         }
@@ -1122,6 +1122,14 @@ class EditorState extends State<Editor> {
   Future<void> _writePreview(String filePath, EditorSavepoint captured) async {
     try {
       final page = coreInfo.pages.first;
+      // An immediate back gesture can be the only save of an imported
+      // document. Refresh the preview for a ready page, but never delay
+      // leaving to reload assets that have already scrolled out of memory.
+      if (_leaving &&
+          (page.backgroundImage?.loadedIn == false ||
+              page.images.any((image) => !image.loadedIn))) {
+        return;
+      }
       final previewHeight = page.previewHeight(lineHeight: coreInfo.lineHeight);
       final thumbnail = await EditorExporter.screenshotPage(
         coreInfo: coreInfo,
