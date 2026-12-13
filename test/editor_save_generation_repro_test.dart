@@ -129,58 +129,84 @@ void main() {
     }, timeout: const Timeout(Duration(seconds: 30)));
   }
 
-  testWidgets('back waits for pending ink before leaving the editor', (
-    tester,
-  ) async {
-    final directory = Directory.systemTemp.createTempSync('saber-save-exit-');
-    addTearDown(() => directory.delete(recursive: true));
-    setupMockPathProvider();
-    setupMockFlutterSecureStorage();
-    setupMockPrinting();
-    setupMockWindowManager();
-    FlavorConfig.setup();
-    await FileManager.init(
-      documentsDirectory: directory.path,
-      shouldWatchRootDirectory: false,
+  for (final editAtExit in [false, true]) {
+    testWidgets(
+      editAtExit
+          ? 'back includes a new stroke during the final queue write'
+          : 'back waits for pending ink before leaving the editor',
+      (tester) async {
+        final directory = Directory.systemTemp.createTempSync(
+          'saber-save-exit-',
+        );
+        addTearDown(() => directory.delete(recursive: true));
+        setupMockPathProvider();
+        setupMockFlutterSecureStorage();
+        setupMockPrinting();
+        setupMockWindowManager();
+        FlavorConfig.setup();
+        await FileManager.init(
+          documentsDirectory: directory.path,
+          shouldWatchRootDirectory: false,
+        );
+        const path = '/exit-save';
+        final navigation = GlobalKey<NavigatorState>();
+        await tester.pumpWidget(
+          TranslationProvider(
+            child: MaterialApp(
+              navigatorKey: navigation,
+              home: const Scaffold(body: Text('Library')),
+            ),
+          ),
+        );
+        final navigator = navigation.currentState!;
+        final route = MaterialPageRoute<void>(
+          builder: (_) => Editor(path: path),
+        );
+        unawaited(navigator.push<void>(route));
+        await tester.pumpAndSettle();
+        final editor = tester.state<EditorState>(find.byType(Editor));
+        await tester.runAsync(() async {
+          while (editor.coreInfo.filePath != path) {
+            await Future<void>.delayed(const Duration(milliseconds: 5));
+          }
+        });
+        await tester.pumpAndSettle();
+        final requested = <int>[];
+        final previous = FileManager.onDriveCommit;
+        addTearDown(() => FileManager.onDriveCommit = previous);
+        FileManager.onDriveCommit =
+            (snapshot, {required created, required urgent}) async {
+              if (!urgent) return;
+              requested.add(snapshot.version);
+              if (editAtExit && requested.length == 1) editor.drawTestStroke();
+            };
+        editor.drawTestStroke();
+        await tester.pump();
+        await tester.runAsync(() async {
+          expect(await navigator.maybePop(), isTrue);
+          // Real file and SQLite work completes outside the fake frame clock.
+          // Check the actual route, not a .then scheduled in the widget zone.
+          final watch = Stopwatch()..start();
+          while (route.isCurrent &&
+              watch.elapsed < const Duration(seconds: 8)) {
+            await Future<void>.delayed(const Duration(milliseconds: 5));
+          }
+          expect(
+            route.isCurrent,
+            isFalse,
+            reason: 'Exit did not commit $requested',
+          );
+          expect(requested, editAtExit ? [1, 2] : [1]);
+          final saved = await EditorCoreInfo.loadFromFilePath(path);
+          expect(saved.pages.first.strokes, hasLength(editAtExit ? 2 : 1));
+          expect(saved.committedSnapshot?.version, editAtExit ? 2 : 1);
+          saved.dispose();
+        });
+        await tester.pumpAndSettle();
+        expect(find.byType(Editor), findsNothing);
+        expect(find.text('Library'), findsOneWidget);
+      },
+      timeout: const Timeout(Duration(seconds: 30)),
     );
-    const path = '/exit-save';
-    final navigation = GlobalKey<NavigatorState>();
-    await tester.pumpWidget(
-      TranslationProvider(
-        child: MaterialApp(
-          navigatorKey: navigation,
-          home: const Scaffold(body: Text('Library')),
-        ),
-      ),
-    );
-    final navigator = navigation.currentState!;
-    var exited = false;
-    unawaited(
-      navigator
-          .push<void>(
-            MaterialPageRoute<void>(builder: (_) => Editor(path: path)),
-          )
-          .then((_) => exited = true),
-    );
-    await tester.pumpAndSettle();
-    final editor = tester.state<EditorState>(find.byType(Editor));
-    await tester.runAsync(() async {
-      while (editor.coreInfo.filePath != path) {
-        await Future<void>.delayed(const Duration(milliseconds: 5));
-      }
-    });
-    await tester.pumpAndSettle();
-    editor.drawTestStroke();
-    await tester.pump();
-    await tester.runAsync(() async {
-      await navigator.maybePop();
-      for (var i = 0; i < 500 && !exited; i++) {
-        await Future<void>.delayed(const Duration(milliseconds: 5));
-      }
-      final saved = await EditorCoreInfo.loadFromFilePath(path);
-      expect(saved.pages.first.strokes, hasLength(1));
-    });
-    await tester.pumpAndSettle();
-    expect(find.byType(Editor), findsNothing);
-  }, timeout: const Timeout(Duration(seconds: 30)));
+  }
 }

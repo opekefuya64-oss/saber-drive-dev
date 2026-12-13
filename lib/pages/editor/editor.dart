@@ -1927,12 +1927,27 @@ class EditorState extends State<Editor> {
     final navigator = Navigator.of(context);
     snackBarNeedsToSaveBeforeExiting();
     try {
-      await saveToFile();
-      if (savingState.value == .saved) {
+      while (mounted && route?.isCurrent == true) {
+        final generation = history.savepoint.generation;
+        await saveToFile();
+        if (!mounted || route?.isCurrent != true) return;
+        if (savingState.value != .saved) {
+          if (history.savepoint.generation != generation) continue;
+          return; // A failed save must keep the editor open.
+        }
         await FileManager.requestLocalSyncOnExit(coreInfo.filePath);
-      }
-      if (mounted && route?.isCurrent == true && savingState.value == .saved) {
+        if (!mounted || route?.isCurrent != true || Pen.currentStroke != null) {
+          return;
+        }
+        // The outbox transaction is asynchronous too. An edit or rename
+        // that landed during it must be flushed before completing this pop.
+        if (_renameRequested ||
+            !history.isCurrentStateSaved ||
+            savingState.value != .saved) {
+          continue;
+        }
         navigator.pop(result);
+        return;
       }
     } finally {
       _leaving = false;
