@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:collapsible/collapsible.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
@@ -16,9 +17,11 @@ import 'package:saber/components/home/syncing_button.dart';
 import 'package:saber/components/home/welcome.dart';
 import 'package:saber/components/theming/saber_theme.dart';
 import 'package:saber/data/file_manager/file_manager.dart';
+import 'package:saber/data/is_this_a_test.dart';
 import 'package:saber/data/prefs.dart';
 import 'package:saber/data/routes.dart';
 import 'package:saber/i18n/strings.g.dart';
+import 'package:saber/pages/windows/windows_desk.dart';
 
 class const RecentPage({super.key}) extends StatefulHookWidget {
   @override
@@ -136,7 +139,16 @@ class _RecentPageState extends State<RecentPage> {
                   bottom: 16,
                 ),
               ),
-              actions: const [HomeLayoutButton(), SyncingButton()],
+              actions: [
+                if (Platform.isWindows && !isThisATest)
+                  IconButton(
+                    onPressed: () => WindowsDesk.show(context),
+                    tooltip: '阅读 PDF、Google Drive 与备份恢复',
+                    icon: const Icon(Icons.menu_book_outlined),
+                  ),
+                const HomeLayoutButton(),
+                const SyncingButton(),
+              ],
             ),
           ),
           if (failed) ...[

@@ -38,8 +38,9 @@ class _ExportBarState extends State<ExportBar> {
     return () {
       setState(() => _currentlyExporting = exportFunction);
       exportFunction(context).then((_) {
+        if (!mounted) return;
         widget.toggleExportBar();
-        setState(() => _currentlyExporting = null);
+        if (mounted) setState(() => _currentlyExporting = null);
       });
     };
   }

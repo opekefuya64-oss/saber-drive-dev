@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:archive/archive_io.dart';
@@ -9,6 +10,7 @@ import 'package:saber/data/editor/editor_core_info.dart';
 import 'package:saber/data/editor/editor_exporter.dart';
 import 'package:saber/data/file_manager/file_manager.dart';
 import 'package:saber/i18n/strings.g.dart';
+import 'package:saber/pages/windows/windows_export_action.dart';
 
 class ExportNoteButton extends StatefulWidget {
   const new({super.key, required this.selectedFiles});
@@ -25,6 +27,15 @@ class _ExportNoteButtonState extends State<ExportNoteButton> {
 
   Future exportFile(List<String> selectedFiles, bool exportPdf) async {
     setState(() => _currentlyExporting = true);
+
+    if (Platform.isWindows && FileManager.useLocalNoteGroups) {
+      try {
+        await exportWindowsNotes(context, selectedFiles, pdf: exportPdf);
+      } finally {
+        if (mounted) setState(() => _currentlyExporting = false);
+      }
+      return;
+    }
 
     final files = <ArchiveFile>[];
     for (final filePath in selectedFiles) {

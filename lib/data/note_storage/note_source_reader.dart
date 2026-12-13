@@ -20,17 +20,31 @@ Future<List<File>> readSnapshotSba(
   Directory destination, {
   required String expectedDigest,
 }) {
+  return unpackLocalArchive(archive, destination).then((contents) {
+    if (contents.digest != expectedDigest) {
+      throw const FormatException('Source group digest mismatch');
+    }
+    return contents.files;
+  });
+}
+
+/// An explicitly chosen offline file has no trusted external digest. This
+/// still checks structure, expansion bounds, every CRC and every member hash.
+/// Drive restores always use [readSnapshotSba] with a verified receipt.
+Future<({List<File> files, String digest})> unpackLocalArchive(
+  File archive,
+  Directory destination,
+) {
   final zipPath = archive.path;
   final root = destination.path;
-  return Isolate.run(() => _unpack(zipPath, root, expectedDigest));
+  return Isolate.run(() => _unpack(zipPath, root));
 }
 
 const _invalid = FormatException('Invalid or unsupported Saber archive');
 
-Future<List<File>> _unpack(
+Future<({List<File> files, String digest})> _unpack(
   String path,
   String root,
-  String expectedDigest,
 ) async {
   final input = InputFileStream(path);
   try {
@@ -140,10 +154,7 @@ Future<List<File>> _unpack(
       }
       files.add(target);
     }
-    if (NoteSnapshot.groupDigest(parts) != expectedDigest) {
-      throw const FormatException('Source group digest mismatch');
-    }
-    return files;
+    return (files: files, digest: NoteSnapshot.groupDigest(parts));
   } finally {
     input.closeSync();
   }

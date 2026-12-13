@@ -52,6 +52,7 @@ import 'package:saber/data/tools/select.dart';
 import 'package:saber/data/tools/shape_pen.dart';
 import 'package:saber/i18n/strings.g.dart';
 import 'package:saber/pages/home/whiteboard.dart';
+import 'package:saber/pages/windows/windows_export_action.dart';
 import 'package:sbn/change.dart';
 import 'package:super_clipboard/super_clipboard.dart';
 
@@ -303,8 +304,21 @@ class EditorState extends State<Editor> implements WindowsSaveTarget {
 
   void _setState() => setState(() {});
 
-  Keybinding? _ctrlZ, _ctrlY, _ctrlShiftZ;
+  Keybinding? _ctrlZ, _ctrlY, _ctrlShiftZ, _ctrlS;
   void _assignKeybindings() {
+    if (Platform.isWindows) {
+      _ctrlS = Keybinding([
+        KeyCode.ctrl,
+        KeyCode.from(LogicalKeyboardKey.keyS),
+      ]);
+      Keybinder.bind(_ctrlS!, () {
+        if (mounted &&
+            ModalRoute.of(context)?.isCurrent == true &&
+            Pen.currentStroke == null) {
+          unawaited(saveToFile());
+        }
+      });
+    }
     _ctrlZ = Keybinding([
       KeyCode.ctrl,
       KeyCode.from(LogicalKeyboardKey.keyZ),
@@ -324,6 +338,7 @@ class EditorState extends State<Editor> implements WindowsSaveTarget {
   }
 
   void _removeKeybindings() {
+    if (_ctrlS != null) Keybinder.remove(_ctrlS!);
     if (_ctrlZ != null) Keybinder.remove(_ctrlZ!);
     if (_ctrlY != null) Keybinder.remove(_ctrlY!);
     if (_ctrlShiftZ != null) Keybinder.remove(_ctrlShiftZ!);
@@ -1607,7 +1622,27 @@ class EditorState extends State<Editor> implements WindowsSaveTarget {
     await _pickPhotos(photoInfos);
   }
 
+  Future<void> _exportWindows(BuildContext context, {required bool pdf}) async {
+    await saveToFile();
+    if (!context.mounted || !_sameLibrary || savingState.value != .saved)
+      return;
+    if (coreInfo.readOnly || coreInfo.committedSnapshot == null) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('请先将笔记保存为可编辑的本地版本。')));
+      return;
+    }
+    await exportWindowsNotes(
+      context,
+      [coreInfo.filePath],
+      pdf: pdf,
+      captured: coreInfo.committedSnapshot,
+    );
+  }
+
   Future exportAsPdf(BuildContext context) async {
+    if (Platform.isWindows && FileManager.useLocalNoteGroups) {
+      return _exportWindows(context, pdf: true);
+    }
     final pdf = await EditorExporter.generatePdf(coreInfo, context);
     final bytes = await pdf.save();
     if (!context.mounted) return;
@@ -1620,6 +1655,9 @@ class EditorState extends State<Editor> implements WindowsSaveTarget {
 
   /// Exports the current note as an SBA (Saber Archive) file.
   Future exportAsSba(BuildContext context) async {
+    if (Platform.isWindows && FileManager.useLocalNoteGroups) {
+      return _exportWindows(context, pdf: false);
+    }
     final sba = await coreInfo.saveToSba(currentPageIndex: currentPageIndex);
     if (!context.mounted) return;
     await FileManager.exportFile(

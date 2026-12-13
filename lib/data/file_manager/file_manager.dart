@@ -18,6 +18,7 @@ import 'package:saber/data/nextcloud/saber_syncer.dart';
 import 'package:saber/data/note_storage/local_note_index.dart';
 import 'package:saber/data/note_storage/note_file_group_store.dart';
 import 'package:saber/data/prefs.dart';
+import 'package:saber/data/windows/windows_import.dart';
 import 'package:saber/i18n/strings.g.dart';
 import 'package:saber/pages/editor/editor.dart';
 import 'package:saver_gallery/saver_gallery.dart';
@@ -1122,6 +1123,27 @@ class FileManager {
     final writeFutures = <Future>[];
 
     if (extension.toLowerCase() == '.sba') {
+      if (Platform.isWindows && useLocalNoteGroups) {
+        final store = noteGroups;
+        if (validateFilename(fileName) != null) {
+          throw const FormatException('Invalid archive title');
+        }
+        final target = await suffixFilePathToMakeItUnique(
+          '${parentDir ?? '/'}$fileName',
+        );
+        final snapshot = await importWindowsArchive(
+          archive: File(path),
+          path: target,
+          store: store,
+          check: () {
+            if (!useLocalNoteGroups || documentsDirectory != store.root.path) {
+              throw StateError('Local library changed');
+            }
+          },
+          installed: acceptRestoredNote,
+        );
+        return snapshot.path;
+      }
       final inputStream = InputFileStream(path);
       final archive = ZipDecoder().decodeStream(inputStream);
 

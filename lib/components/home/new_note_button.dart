@@ -89,10 +89,20 @@ class _NewNoteButtonState extends State<NewNoteButton> {
             if (filePath.toLowerCase().endsWith('.sbn') ||
                 filePath.toLowerCase().endsWith('.sbn2') ||
                 filePath.toLowerCase().endsWith('.sba')) {
-              final path = await FileManager.importFile(
-                filePath,
-                '${widget.path ?? ''}/',
-              );
+              final String? path;
+              try {
+                path = await FileManager.importFile(
+                  filePath,
+                  '${widget.path ?? ''}/',
+                );
+              } catch (_) {
+                if (context.mounted) {
+                  ScaffoldMessenger.of(
+                    context,
+                  ).showSnackBar(SnackBar(content: Text(t.home.invalidFormat)));
+                }
+                return;
+              }
               if (path == null) return;
               if (!context.mounted) return;
 

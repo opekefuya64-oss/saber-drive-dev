@@ -32,6 +32,7 @@ import 'package:saber/data/sentry/sentry_init.dart';
 import 'package:saber/data/tools/shape_pen.dart';
 import 'package:saber/i18n/strings.g.dart';
 import 'package:saber/pages/home/drive_lab_page.dart';
+import 'package:saber/pages/windows/windows_desk.dart';
 import 'package:stow/stow.dart';
 
 class const SettingsPage({super.key}) extends StatefulWidget {
@@ -190,6 +191,12 @@ class _SettingsPageState extends State<SettingsPage> {
           SliverSafeArea(
             sliver: SliverList.list(
               children: [
+                if (!kIsWeb && Platform.isWindows && !isThisATest)
+                  SettingsButton(
+                    title: '阅读与恢复',
+                    icon: Icons.menu_book_outlined,
+                    onPressed: () => WindowsDesk.show(context),
+                  ),
                 const NextcloudProfile(),
                 if (!kIsWeb && Platform.isAndroid)
                   SettingsButton(

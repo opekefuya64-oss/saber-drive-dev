@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
@@ -6,6 +7,7 @@ import 'package:pdfrx/pdfrx.dart' show PdfViewer;
 import 'package:saber/data/drive/drive_demo.dart';
 import 'package:saber/data/file_manager/file_manager.dart';
 import 'package:saber/pages/home/drive_library_page.dart';
+import 'package:saber/pages/windows/windows_pdf_reader.dart';
 
 class DriveSelfCheck extends StatefulWidget {
   const new({super.key});
@@ -110,6 +112,12 @@ class _DriveSelfCheckState extends State<DriveSelfCheck>
                     label: const Text('查看导出的 PDF'),
                     onPressed: _busy
                         ? null
+                        : Platform.isWindows
+                        ? () => WindowsPdfReader.show(
+                            context,
+                            result.pdf.path,
+                            title: '线性代数 · 阅读版',
+                          )
                         : () => Navigator.of(context).push<void>(
                             MaterialPageRoute(
                               builder: (_) => Scaffold(
