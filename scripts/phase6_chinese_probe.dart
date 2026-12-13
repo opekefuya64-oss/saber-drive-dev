@@ -6,6 +6,9 @@ import 'package:pdfrx/pdfrx.dart';
 import 'package:saber/data/drive_pdf/silent_pdf_export.dart';
 import 'package:saber/data/flavor_config.dart';
 import 'package:saber/data/note_storage/note_file_group_store.dart';
+import 'package:saber/data/note_storage/note_source_archive.dart';
+import 'package:saber/data/note_storage/note_source_reader.dart';
+import 'package:saber/data/note_storage/snapshot_document.dart';
 import 'package:saber/data/tools/stroke_properties.dart';
 
 import '../test/utils/drive_course.dart';
@@ -32,6 +35,8 @@ void main() {
       final input = await File('$folder/zh-original.pdf')
           .copy('${root.path}/fixture.pdf');
       final output = File('$folder/zh-${entry.key}.pdf');
+      final source = File('$folder/zh-${entry.key}.sba');
+      expect(source.existsSync(), isFalse, reason: 'Keep existing archives');
       expect(
         output.existsSync(),
         isFalse,
@@ -52,6 +57,24 @@ void main() {
       expect(note.members, hasLength(2));
       await input.delete();
       await File('${root.path}/course.sbn2.0').delete();
+      // Exercise the same immutable source writer used by the Drive publisher.
+      await writeSnapshotSba(store, note, source);
+      final stage = await root.createTemp('independent-reader-');
+      final parts = await readSnapshotSba(
+        source,
+        stage,
+        expectedDigest: note.digest,
+      );
+      expect(parts, hasLength(2));
+      final restored = await SnapshotDocument.read(parts);
+      await restored.validateForRestore();
+      expect(
+        await parts.last.readAsBytes(),
+        await File('$folder/zh-original.pdf').readAsBytes(),
+      );
+      stdout.writeln(
+        'SBA ${entry.key}: ${await source.length()} bytes, group ${note.digest}',
+      );
       expect(await SilentPdfExport.write(store, note, output), order.length);
       await store.verify(note);
       final original = await PdfDocument.openFile('$folder/zh-original.pdf');
@@ -157,6 +180,5 @@ void _readPixels(PdfImage base, PdfImage result, String label) {
       if (differs) count++;
     }
   }
-  // ignore: avoid_print
-  print('PDFium $label outside=$count max=$maximum');
+  stdout.writeln('PDFium $label outside=$count max=$maximum');
 }
