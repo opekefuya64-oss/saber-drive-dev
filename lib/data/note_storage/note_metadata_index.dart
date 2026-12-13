@@ -168,6 +168,21 @@ class NoteMetadataIndex {
 
   static const _jobKey = 'account=? AND library=? AND note_id=? AND output=?';
 
+  /// Preserve existing UUIDs for unadopted, local-only legacy notes too.
+  /// Published groups are rebound by record(), which also updates the queue.
+  void renameUnadopted(NoteLibrary library, String from, String to) =>
+      _transaction(() {
+        _db.execute(
+          '''
+          UPDATE notes SET path=? || substr(path,length(?)+1)
+          WHERE account=? AND library=? AND instr(path,?)=1
+          AND store_id IS NULL AND local_version=0 AND cloud_only=0
+          AND source_version=0 AND pdf_version=0
+        ''',
+          [to, from, ..._library(library), '$from/'],
+        );
+      });
+
   String registerPath(NoteLibrary library, String path, int now) =>
       _transaction(() => _registerPath(library, path, now));
 

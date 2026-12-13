@@ -7,6 +7,7 @@ import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import 'package:uuid/uuid.dart';
 
+part 'note_directory_move.dart';
 part 'note_group_restore.dart';
 
 typedef NotePart = ({File? file, List<int>? bytes});
@@ -116,7 +117,8 @@ class NoteFileGroupStore {
         return await _load(_head(path)) ?? (adopt ? await _adopt(path) : null);
       });
 
-  Future<List<NoteSnapshot>> recoverAll() async {
+  Future<List<NoteSnapshot>> recoverAll({FolderMoved? onFolderMoved}) async {
+    await _recoverFolderMoves(onFolderMoved);
     final recovered = <NoteSnapshot>[];
     if (!_journalDirectory.existsSync()) return recovered;
     await for (final entry in _journalDirectory.list(followLinks: false)) {
@@ -565,6 +567,9 @@ class NoteFileGroupStore {
 
   Future<T> _exclusive<T>(String path, Future<T> Function() action) async {
     final key = _projection(path, 0).absolute.path;
+    if (NoteDirectoryMove._blocked(key)) {
+      throw const FileSystemException('Folder rename in progress');
+    }
     final previous = _operations[key];
     final release = Completer<void>();
     _operations[key] = release.future;

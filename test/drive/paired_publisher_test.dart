@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:pdfrx/pdfrx.dart';
 import 'package:saber/data/drive/drive_api.dart';
 import 'package:saber/data/flavor_config.dart';
+import 'package:saber/data/note_storage/note_file_group_store.dart';
 import 'package:saber/data/note_storage/note_metadata_index.dart';
 import 'package:saber/data/tools/stroke_properties.dart';
 
@@ -284,6 +285,33 @@ void main() {
     expect(f.value('source_version'), 1);
     expect(f.value('pdf_version'), 0);
   });
+
+  test(
+    'folder rename keeps both remote file IDs and the stable local UUID',
+    () async {
+      await f.save();
+      await f.drain();
+      final id = f.noteId;
+      final pair = [cloud.source.id, cloud.pdf.id];
+      await f.store.moveFolder(
+        '/线性代数',
+        '/矩阵',
+        onMoved: (from, to, moved) async {
+          expect(moved, hasLength(1));
+          f.path = moved.single.path;
+          f.record(moved.single);
+        },
+      );
+      expect(f.noteId, id);
+      expect(f.jobs, hasLength(2));
+      await f.drain();
+      expect(f.jobs, isEmpty);
+      expect([cloud.source.id, cloud.pdf.id], pair);
+      expect(cloud.files[cloud.source.parent]?.name, '矩阵');
+      expect(cloud.files[cloud.pdf.parent]?.name, '矩阵');
+      expect(cloud.managed, hasLength(2));
+    },
+  );
 
   test(
     'metadata-only move while publishing is not lost at acknowledgement',

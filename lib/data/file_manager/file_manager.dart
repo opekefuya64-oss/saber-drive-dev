@@ -90,7 +90,7 @@ class FileManager {
 
     if (shouldWatchRootDirectory) {
       try {
-        await noteGroups.recoverAll();
+        await noteGroups.recoverAll(onFolderMoved: _rebindMovedFolder);
         await noteGroups.removeAbandonedStaging();
       } on Exception catch (error, stack) {
         log.severe('Unable to recover a local note group', error, stack);
@@ -644,6 +644,17 @@ class FileManager {
     await Future.wait(futures);
   }
 
+  static Future<void> _rebindMovedFolder(
+    String from,
+    String to,
+    List<NoteSnapshot> moved,
+  ) async {
+    await reindexFolderMove(noteIndexFile(noteGroups), from, to, moved);
+    for (final snapshot in moved) {
+      await onDriveCommit?.call(snapshot, created: false, urgent: true);
+    }
+  }
+
   static Future renameDirectory(String directoryPath, String newName) async {
     directoryPath = _sanitisePath(directoryPath);
 
@@ -661,7 +672,15 @@ class FileManager {
     final String newPath =
         directoryPath.substring(0, directoryPath.lastIndexOf('/') + 1) +
         newName;
-    await directory.rename(documentsDirectory + newPath);
+    if (useLocalNoteGroups) {
+      await noteGroups.moveFolder(
+        directoryPath.replaceAll(r'\', '/'),
+        newPath.replaceAll(r'\', '/'),
+        onMoved: _rebindMovedFolder,
+      );
+    } else {
+      await directory.rename(documentsDirectory + newPath);
+    }
 
     for (final child in children) {
       _renameReferences(directoryPath + child, newPath + child);

@@ -45,6 +45,28 @@ Future<void> recordLocalSnapshot(
   if (urgent) index.requestNow(localOnlyLibrary, id, now);
 });
 
+Future<void> reindexFolderMove(
+  File database,
+  String from,
+  String to,
+  List<NoteSnapshot> snapshots,
+) async {
+  if (!database.existsSync() && snapshots.isEmpty) return;
+  final now = DateTime.now().millisecondsSinceEpoch;
+  await runNoteIndex(database, (index) {
+    index.renameUnadopted(localOnlyLibrary, from, to);
+    for (final snapshot in snapshots) {
+      index.record(
+        localOnlyLibrary,
+        snapshot,
+        now: now,
+        enqueueSource: true,
+        delay: sourceDelay(snapshot),
+      );
+    }
+  });
+}
+
 Future<void> rebuildLocalIndex(
   NoteFileGroupStore store,
   Iterable<String> existingNotes,
