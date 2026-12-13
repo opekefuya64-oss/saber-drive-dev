@@ -2,7 +2,7 @@
 
 ## 先选一个安全的入口
 
-使用版本号 **138009** 的开发包。138006 在 Android 15 模拟器中写完立即按 Home 时曾发生渲染线程崩溃，138007 修复这一问题。138008 修正了后台没有窗口时的授权流程。138009 优化了高亮笔迹的绘制，保留原来的笔迹和文件格式。参见[传输期间的书写与滚动对照](drive-foreground.md)。请保留原版安装，只用同一开发证书的新包覆盖升级旧开发版。
+使用版本号 **138010** 的开发包。138006 在 Android 15 模拟器中写完立即按 Home 时曾发生渲染线程崩溃，138007 修复这一问题。138008 修正了后台没有窗口时的授权流程。138009 优化了高亮笔迹的绘制，保留原来的笔迹和文件格式。参见[传输期间的书写与滚动对照](drive-foreground.md)。138010 只合并尚未开始发布的过期任务，增加专用测试文件的断点检查。请保留原版安装，只用同一开发证书的新包覆盖升级旧开发版。
 
 | 你想做的事 | 打开的位置 | 本版实际行为 |
 |---|---|---|
@@ -50,6 +50,7 @@
 | 环境 | 点“检查设备和 Drive 网络”，核对系统账号选择器 | Play 服务包可见且已启用。公开接口可达，并能另行完成真实登录 |
 | 首次授权 | 用同一项目创建者登录，授权后正常退出再启动 | 只申请 `drive.file`。重开后能无提示获取授权，记录 24 小时和超过 7 天后的状态 |
 | 目录与文件 | 连点两次 **Create test folders**，再做两次 **Upload sample**、两次 **Update sample**、一次 **Download and verify** | 目录无重复，同一文件 ID 不变，更新版本递增，下载摘要正确 |
+| 续传断点 | 成功上传一次后，点 **分块更新样本并暂停**。正常退出，重新启动后点 **续传并下载校验** | 正数偏移说明本次续接了服务端数据。下载长度及摘要一致、ID 不变。偏移 0 或只核对旧回执单独记录 |
 | 双输出 | 点两次 **生成或更新样本**，让防抖结束或点 **立即同步** | 目标目录各有一个受管源包和 PDF。两种输出可以分开重试。用手机和电脑打开 PDF，检查搜索与放大 |
 | 断网 | 开飞行模式生成样本，同步期间断网并恢复。记录断点与最终回执 | 离线能保存。无手动触发即可重试。恢复同一会话时从服务端已确认偏移继续，最终 ID 和摘要一致 |
 | 后台 | 生成后切换应用、锁屏，分别测试普通退出和系统回收 | 记录每次实际完成时间、联网及电池策略。失败时重开应用能从日志继续。系统强制停止单独记录 |
@@ -58,6 +59,19 @@
 | 新安装恢复 | 在另一台空白测试设备或全新隔离测试安装中登录同一账号 | 不复制旧索引即可重建列表。点击后按需恢复、断网重开、正文附件和笔迹均可读。严禁通过清除正在使用的应用来模拟 |
 
 设备检查只查询 [Play 服务包的可见状态](https://developer.android.com/training/package-visibility/declaring)、[应用后台限制](https://developer.android.com/reference/android/app/ActivityManager#isBackgroundRestricted())、[省电状态](https://developer.android.com/reference/android/os/PowerManager#isIgnoringBatteryOptimizations(java.lang.String)) 以及 [Drive v3 公开服务描述](https://developers.google.com/workspace/drive/api/reference/rest/v3)。它无法证明 Play 服务完整可用、账号有授权或 ColorOS 会准时执行任务。检查不会修改电池权限、网络、系统签名或安全设置。
+
+### 断点续传如何复测
+
+先点 **Upload sample**，再点 **分块更新样本并暂停**。这两个按钮只使用测试目录中固定的 2,097,189 字节合成文件，不能选取私人文件。上传更新的首块得到确认后暂停，通常可见已收 1,048,576 字节。可退出应用、断网再联网，或在同一账号下重开。不要在暂停期间再次点常规上传按钮，常规按钮也会尝试处理未完成的操作。
+
+重新进入 **Google Drive test**，点 **续传并下载校验**。应用根据服务端当前报告的偏移继续，并重新下载、比对文件长度和摘要。服务端返回的偏移可能比暂停时更小。最终日志不会显示会话链接或令牌。记录相同文件 ID、偏移量、修订和摘要即可。登录、退出会清空屏幕上的旧账号测试日志。
+
+- 偏移大于 0 且验证通过，可以确认该次操作使用了断点。
+- 从 0 开始，说明重新传输了完整文件。不能记为续传通过。
+- 如果只显示已核对上次提交，说明之前已完成传输，这次不再发送媒体。
+- 出现冲突或摘要错误时，保留本地和远端样本。最后一块可能已经发送而会话失效时，客户端会停下，不替它开启另一场覆盖。
+
+这个按钮验证手动暂停的同一次请求序列。双输出任务的自动补传要另外测，使用 **生成或更新样本**，恢复网络后不点 **立即同步**，观察两种版本是否在后台调度或回到前台后自动追上本地版本。不要把手动续传、断线重试和跨版本增量混在一起。
 
 ### 如何解读双会话提交检查
 
@@ -97,7 +111,7 @@
 flutter --version
 flutter pub get --enforce-lockfile
 dart analyze lib test scripts
-flutter build apk --release --build-number=138009
+flutter build apk --release --build-number=138010
 ```
 
 设置页允许本机填写 Web Client ID。需要预填时，构建命令可再加 `--dart-define=SABER_DRIVE_WEB_CLIENT_ID=<公开的Web客户端ID>`。构建开发包不传正式库开关。输出为 `build/app/outputs/flutter-apk/app-release.apk`。验证证书后，在目标明确且已授权的单台测试设备上用系统安装器升级，无需卸载。
@@ -113,7 +127,7 @@ Android 校验组件 `packages/saber_file_digest` 随源码提供，没有引入
 
 ## 继续验证
 
-固定 Linux 字体、Ghostscript 与运行顺序见 [PDF 验证](drive-phase-3-pdf.md)。下面的脚本使用测试临时区，后两项大文件验证需要足够空闲空间。正式库测试单独运行，只在未提供 OAuth 标识的 Flutter 测试进程启用模拟写入，不能把测试开关带到实际 APK。
+固定 Linux 字体、Ghostscript 与运行顺序见 [PDF 验证](drive-phase-3-pdf.md)。下面的脚本使用测试临时区，最后三项大文件验证需要足够空闲空间。正式库测试单独运行，只在未提供 OAuth 标识的 Flutter 测试进程启用模拟写入，不能把测试开关带到实际 APK。
 
 ```sh
 flutter test --no-pub --concurrency=2 --reporter=expanded
@@ -123,6 +137,7 @@ flutter test --no-pub test/android_file_digest_test.dart
 dart run scripts/phase4_process_probe.dart
 flutter test --no-pub scripts/phase3_course_probe.dart
 flutter test --no-pub scripts/phase4_restore_probe.dart
+flutter test --no-pub scripts/phase6_draft_probe.dart
 ```
 
 第三方依赖和版权声明沿用上游。使用已锁定的 `google_sign_in_platform_interface` 3.1.0 直接调用指定账号的无交互授权接口，依赖版本未改变。测试时用模拟服务替代账号与网络。工作任务的独立演练另有专用包名，不能作为开发版日常安装包。
