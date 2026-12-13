@@ -34,6 +34,28 @@ void main() {
     await directory.delete(recursive: true);
   });
 
+  test(
+    'editor reads touch only the matching local and owning records',
+    () async {
+      final saved = snapshot(1);
+      const owner = (account: 'owner', library: 'drive-personal');
+      const other = (account: 'other', library: 'drive-personal');
+      final local = index.record(localOnlyLibrary, saved, now: 1);
+      final linked = index.record(owner, saved, now: 1);
+      final foreign = index.record(other, saved, now: 1);
+      await File('${directory.path}/drive-owner').writeAsString('owner');
+      await recordEditorAccess(database, saved.path, saved.noteId, 61);
+      await recordEditorAccess(database, saved.path, saved.noteId, 5);
+      await recordEditorAccess(database, saved.path, 'unrelated', 100);
+      expect(index.readNote(localOnlyLibrary, local)?['accessed_at'], 61);
+      expect(index.readNote(owner, linked)?['accessed_at'], 61);
+      expect(index.readNote(other, foreign)?['accessed_at'], 1);
+      expect(index.readNote(owner, linked)?['modified_at'], saved.committedAt);
+      expect(index.readNote(owner, linked)?['local_version'], 1);
+      expect(index.queue(owner), isEmpty);
+    },
+  );
+
   test('upgrade a populated v2 index without losing a pending generation', () {
     final id = index.record(
       library,

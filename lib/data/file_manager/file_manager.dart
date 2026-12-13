@@ -353,6 +353,20 @@ class FileManager {
     }
   }
 
+  static Future<void> noteOpened(String path, NoteSnapshot? snapshot) async {
+    if (!useLocalNoteGroups || path.isEmpty) return;
+    try {
+      await recordEditorAccess(
+        noteIndexFile(noteGroups),
+        path,
+        snapshot?.noteId,
+        DateTime.now().millisecondsSinceEpoch,
+      );
+    } catch (_) {
+      log.warning('Unable to update local access time');
+    }
+  }
+
   static Future<void> requestLocalSyncOnExit(String path) async {
     if (!useLocalNoteGroups || path.isEmpty) return;
     final store = noteGroups;

@@ -20,13 +20,7 @@ NoteFileGroupStore localNoteGroups(Directory root) {
     root,
     onRetired: (path, storeId) async {
       if (!database.existsSync()) return;
-      final marker = File(p.join(database.parent.path, 'drive-owner'));
-      final owner = marker.existsSync()
-          ? (
-              account: await marker.readAsString(),
-              library: DriveSpace.personal.key,
-            )
-          : null;
+      final owner = await _driveOwner(database);
       await runNoteIndex(
         database,
         (index) => index.retireLocalPath(
@@ -38,6 +32,37 @@ NoteFileGroupStore localNoteGroups(Directory root) {
       );
     },
   );
+}
+
+Future<NoteLibrary?> _driveOwner(File database) async {
+  final marker = File(p.join(database.parent.path, 'drive-owner'));
+  return marker.existsSync()
+      ? (account: await marker.readAsString(), library: DriveSpace.personal.key)
+      : null;
+}
+
+/// A real editor open counts as access. Thumbnail rendering, catalog scans
+/// and background exports must not make old notes look recently read.
+Future<void> recordEditorAccess(
+  File database,
+  String path,
+  String? storeId,
+  int now,
+) async {
+  if (!database.existsSync()) return;
+  final owner = await _driveOwner(database);
+  await runNoteIndex(database, (index) {
+    for (final library in [localOnlyLibrary, ?owner]) {
+      final row = index.noteAt(library, path);
+      if (row == null ||
+          (row['store_id'] != storeId &&
+              !(library == localOnlyLibrary && row['store_id'] == null))) {
+        continue;
+      }
+      if (library == owner && storeId == null) continue;
+      index.touch(library, row['id'] as String, now);
+    }
+  });
 }
 
 Future<void> reindexFileMove(File database, String from, String to) async {

@@ -229,6 +229,7 @@ class EditorState extends State<Editor> {
       return;
     }
     coreInfo = loaded;
+    unawaited(FileManager.noteOpened(filePath, loaded.committedSnapshot));
     history = EditorHistory();
     if (coreInfo.readOnly) {
       log.info('Loaded file as read-only: ${coreInfo.readOnlyReason}');
