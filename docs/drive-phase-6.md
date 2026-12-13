@@ -2,7 +2,7 @@
 
 **当前交付为隔离开发版。** 可直接体验可靠本地保存、生成样本、离线 PDF 预览、恢复可编辑副本以及本机空间统计。真实 Google 登录、Drive 服务行为、OPPO 平板及重装验收仍待完成。私人笔记的自动上传入口在安装包中关闭。未开发或启用 Phase 5 自动卸载。
 
-[使用与维护手册](drive-operations.md) · [打包中断与完整性](drive-preparation.md) · [前台书写与传输](drive-foreground.md) · [断网重连与分块验收](drive-reconnect.md) · [授权配置与早期基线](drive-phase-1.md) · [保存与索引](drive-phase-2.md) · [PDF 导出](drive-phase-3-pdf.md) · [双输出](drive-phase-3-publish.md) · [Android 调度](drive-phase-3-runtime.md) · [按需恢复](drive-phase-4-restore.md) · [虚拟列表](drive-phase-4-library.md)
+[使用与维护手册](drive-operations.md) · [打包中断与完整性](drive-preparation.md) · [中文课件与阅读器](drive-chinese-pdf.md) · [前台书写与传输](drive-foreground.md) · [断网重连与分块验收](drive-reconnect.md) · [授权配置与早期基线](drive-phase-1.md) · [保存与索引](drive-phase-2.md) · [PDF 导出](drive-phase-3-pdf.md) · [双输出](drive-phase-3-publish.md) · [Android 调度](drive-phase-3-runtime.md) · [按需恢复](drive-phase-4-restore.md) · [虚拟列表](drive-phase-4-library.md)
 
 ## 范围与版本
 
@@ -100,6 +100,12 @@ Ubuntu 26.04 WSL，Flutter 3.50.2，Dart 3.14.2，Ghostscript 10.06.0，`LC_ALL=
 - 使用真实 Dart 登录 SDK 和模拟系统账号。先复现七次并发初始化、注销后的迟到回调、交互登录被旧账号覆盖、授权查询跨会话返回四类问题。早期 7 项验证覆盖缓存失效、同账号重新登录和唯一权限范围。138008 保留这些场景，加入后台恢复与身份核对共 16 项。
 - 隔离写入验证在无账号凭据的 Flutter 测试进程运行。仅临时合成数据进入模拟服务。离线第一次保存、两种输出、全新存储与全新支持目录重建、恢复后 12 笔可编辑，以及未获授权的旧条目和账号切换均通过。三项独立脚本用例不计进全量数字。
 - 网络预检失败后继续写、收到服务端等待要求、复杂图层等待前台三种场景都复现了额外发送旧文件。修复后，只有明确未发送且已释放的任务才可合并，活动租约、已暂存文件、已开始的会话及不确定的提交均受保护。相关 47 项通过。另在独立样本入口复现并修复末块状态未知且会话过期、版本相同但摘要异常两个问题。样本、授权和断流共 46 项通过。
+
+## 中文底稿与阅读器对照
+
+在相同 138011 应用代码上另跑两项独立导出测试，均通过，不计入 558 项。10 个带中文底稿的输出页保留可搜索文字、矢量图、字体子集和搜索位置，重复原页上的不同笔迹独立，原顺序保留 4 个书签。重排和插页后书签未保留，新增稿纸的物理尺寸跟随编辑页。打印需核对缩放。
+
+另一个逐像素检查返回非零。PDFium 与 Poppler 的笔迹区外变化均为 0。MuPDF 的 8 个高亮页在区外各有 3,112 到 3,661 个像素不同，单个颜色通道最大差 1。只在原图声明相同图形状态也能复现。保留原图的严格比较结果，未调整阈值。见[中文导出实测](drive-chinese-pdf.md)。真实 Drive 及 OPPO 阅读器未测。
 
 ## 大课件实测
 
