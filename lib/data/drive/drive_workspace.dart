@@ -199,12 +199,12 @@ class DriveWorkspace {
     );
   }
 
-  Future<int?> nextWake() {
+  Future<int?> nextWake({bool foreground = true}) {
     final scope = library;
     final output = options.pdf ? null : NoteOutput.source;
     return runNoteIndex(
       database,
-      (index) => index.nextWake(scope, output: output),
+      (index) => index.nextWake(scope, output: output, foreground: foreground),
     );
   }
 
@@ -327,6 +327,7 @@ class DriveWorkspace {
     DriveApi api, {
     required bool Function() allowed,
     bool manual = false,
+    bool foreground = true,
     int limit = 4,
   }) async {
     if (reader) return false;
@@ -349,15 +350,17 @@ class DriveWorkspace {
         store: store,
         openIndex: openIndex,
         accountActive: canRun,
+        foreground: foreground,
       ).publish,
       canPublish: canRun,
+      foreground: foreground,
       output: initial.pdf ? null : .source,
     );
     try {
       for (int i = 0; i < limit && canRun(); i++) {
         if (!await coordinator.runOne()) break;
       }
-      return await nextWake() != null;
+      return await nextWake(foreground: foreground) != null;
     } finally {
       coordinator.dispose();
     }

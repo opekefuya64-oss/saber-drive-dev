@@ -14,6 +14,7 @@ import 'package:saber/data/editor/editor_core_info.dart';
 import 'package:saber/data/editor/editor_exporter.dart';
 import 'package:saber/data/note_storage/note_file_group_store.dart';
 import 'package:saber/data/note_storage/snapshot_document.dart';
+import 'package:saber/data/raster_surface_unavailable.dart';
 
 /// Silent, cancellable export of a specific committed snapshot. No sharing,
 /// save dialogs, BuildContext, live editor or mutable projection is involved.
@@ -24,6 +25,7 @@ abstract final class SilentPdfExport {
     NoteFileGroupStore store,
     NoteSnapshot snapshot,
     File destination, {
+    bool allowRasterization = true,
     bool Function()? cancelled,
     void Function(int done, int total)? progress,
   }) async {
@@ -53,7 +55,7 @@ abstract final class SilentPdfExport {
               check();
               final page = note.page(i);
               try {
-                final image = await _renderExtras(page);
+                final image = await _renderExtras(page, allowRasterization);
                 final ink = await inkPaths(page.pages.single);
                 await writer.overlay(
                   i,
@@ -119,13 +121,19 @@ class PdfExportCancelled implements Exception {
 /// Only rich text, images and textured pencil need pixels. The PDF background,
 /// grid, marker and pen paths never go through this layer. Decode one image
 /// at a time and render from the immutable asset, not its thumbnail.
-Future<PdfLayer?> _renderExtras(EditorCoreInfo info) async {
+Future<PdfLayer?> _renderExtras(
+  EditorCoreInfo info,
+  bool allowRasterization,
+) async {
   final page = info.pages.single;
   final background = page.backgroundImage;
   final withImage = background != null && background is! PdfEditorImage;
   final pencils = page.strokes.where((s) => s.toolId == .pencil).toList();
   final rich = !page.quill.controller.document.isEmpty() || pencils.isNotEmpty;
   if (!rich && !withImage && page.images.isEmpty) return null;
+  // PDFium and vector ink remain available to a background worker.
+  if (!allowRasterization) throw const RasterSurfaceUnavailable();
+  EditorExporter.requireSurface();
 
   final size = page.size;
   final scale = math.min(
@@ -174,8 +182,10 @@ Future<PdfLayer?> _renderExtras(EditorCoreInfo info) async {
     }
     final picture = recording.endRecording();
     try {
+      EditorExporter.requireSurface();
       final image = await picture.toImage(width, height);
       try {
+        EditorExporter.requireSurface();
         final bytes = await image.toByteData(
           format: ui.ImageByteFormat.rawStraightRgba,
         );
@@ -228,6 +238,10 @@ Future<void> _drawAsset(
   if (image is PngEditorImage) {
     final file = (image.imageProvider as FileImage).file;
     final buffer = await ui.ImmutableBuffer.fromFilePath(file.path);
+    if (!EditorExporter.canRasterize) {
+      buffer.dispose();
+      throw const RasterSurfaceUnavailable();
+    }
     final codec = await ui.instantiateImageCodecWithSize(
       buffer,
       getTargetSize: (w, h) {
@@ -239,6 +253,7 @@ Future<void> _drawAsset(
       },
     );
     try {
+      EditorExporter.requireSurface();
       final frame = await codec.getNextFrame();
       final bitmap = frame.image;
       try {

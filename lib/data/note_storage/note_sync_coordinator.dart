@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:saber/data/drive/drive_api.dart';
 import 'package:saber/data/note_storage/note_file_group_store.dart';
 import 'package:saber/data/note_storage/note_metadata_index.dart';
+import 'package:saber/data/raster_surface_unavailable.dart';
 
 typedef CommitCheckpoint = void Function(Map<String, dynamic> state);
 typedef NotePublisher = Future<RemoteNoteVersion> Function(
@@ -25,6 +26,7 @@ class NoteSyncCoordinator {
     required this.publish,
     required this.canPublish,
     this.output = NoteOutput.source,
+    this.foreground = true,
     int Function()? clock,
   }) : clock = clock ?? _now;
 
@@ -34,6 +36,7 @@ class NoteSyncCoordinator {
 
   /// Null allows the paired Source/PDF publisher to service either queue.
   final NoteOutput? output;
+  final bool foreground;
   final bool Function() canPublish;
   final int Function() clock;
   Timer? _wake;
@@ -49,14 +52,16 @@ class NoteSyncCoordinator {
     final index = openIndex();
     final int? due;
     try {
-      due = index.nextWake(library, output: output);
+      due = index.nextWake(library, output: output, foreground: foreground);
     } finally {
       index.close();
     }
     if (due == null) return;
     final wait = due - clock();
-    _wake = Timer(Duration(milliseconds: wait > 0 ? wait : 0), () {
-      unawaited(runOne().whenComplete(wake));
+    _wake = Timer(Duration(milliseconds: wait > 0 ? wait : 0), () async {
+      // No progress includes a surface transition. Do not spin on a due
+      // foreground job before the next explicit wake from the lifecycle.
+      if (await runOne()) wake();
     });
   }
 
@@ -77,7 +82,12 @@ class NoteSyncCoordinator {
     try {
       final index = openIndex();
       try {
-        final claim = index.claim(library, clock(), output: output);
+        final claim = index.claim(
+          library,
+          clock(),
+          output: output,
+          foreground: foreground,
+        );
         if (claim == null) return false;
         void checkpoint(Map<String, dynamic> state) {
           if (_disposed ||
@@ -96,6 +106,11 @@ class NoteSyncCoordinator {
           if (!_disposed && canPublish()) index.finish(claim, result, clock());
         } on LostNoteSyncLease {
           // The next owner must reconcile the same operation and checkpoint.
+        } on RasterSurfaceUnavailable {
+          index.deferUntilForeground(claim, clock());
+          // A background worker can still service the remaining jobs. A
+          // just-hidden foreground runner must refresh its lifecycle first.
+          return !foreground;
         } on DriveFailure catch (failure) {
           index.fail(
             claim,

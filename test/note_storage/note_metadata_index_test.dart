@@ -118,6 +118,25 @@ void main() {
     expect(claim.version, 9);
   });
 
+  test('late background yield cannot park an active foreground upload', () {
+    index.record(library, snapshot(1), now: 0, enqueueReadingCopy: true);
+    final background = index.claim(library, 6000, foreground: false)!;
+    expect(index.checkpoint(background, {'id': 'reserved'}, 6050), isTrue);
+    final now = 6050 + NoteMetadataIndex.leaseTime.inMilliseconds;
+    final foreground = index.claim(library, now)!;
+    expect(index.deferUntilForeground(background, now + 1), isFalse);
+    expect(index.queue(library).single['last_error'], isNull);
+    expect(index.deferUntilForeground(foreground, now + 2), isTrue);
+    expect(index.nextWake(library, foreground: false), isNull);
+    expect(index.claim(library, now + 3, foreground: false), isNull);
+    final resumed = index.claim(library, now + 3)!;
+    expect(resumed.operationId, background.operationId);
+    expect(resumed.checkpoint['id'], 'reserved');
+    expect(index.deferUntilForeground(foreground, now + 4), isFalse);
+    expect(index.finish(resumed, remote, now + 5), isTrue);
+    expect(index.queue(library), isEmpty);
+  });
+
   test('expired worker lease continues the same uncertain operation', () {
     final id = index.record(library, snapshot(1), now: 0, enqueueSource: true);
     final first = index.claim(library, 6000)!;

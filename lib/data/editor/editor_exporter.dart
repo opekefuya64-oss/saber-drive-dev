@@ -15,9 +15,23 @@ import 'package:saber/components/canvas/canvas_preview.dart';
 import 'package:saber/components/canvas/inner_canvas.dart';
 import 'package:saber/data/editor/editor_core_info.dart';
 import 'package:saber/data/is_this_a_test.dart';
+import 'package:saber/data/raster_surface_unavailable.dart';
 import 'package:screenshot/screenshot.dart';
 
 abstract class EditorExporter {
+  // Headless Android workers have no window. Hosts without a lifecycle
+  // signal (including standalone Flutter tests) can use an offscreen view.
+  static bool get canRasterize =>
+      switch (WidgetsBinding.instance.lifecycleState) {
+        .resumed => true,
+        null => !Platform.isAndroid,
+        _ => false,
+      };
+
+  static void requireSurface() {
+    if (!canRasterize) throw const RasterSurfaceUnavailable();
+  }
+
   /// Most* strokes can be drawn to the PDF canvas as vector graphics.
   /// This function returns true if [stroke] is one of those strokes.
   ///
@@ -165,6 +179,7 @@ abstract class EditorExporter {
     double? cropHeight,
     double pixelRatio = 2,
   }) async {
+    requireSurface();
     final page = coreInfo.pages[pageIndex].cloneForRasterization(
       rasterizeAllStrokes: rasterizeAllStrokes,
     );
@@ -177,11 +192,13 @@ abstract class EditorExporter {
         .timeout(const Duration(seconds: 10), onTimeout: () => const []);
 
     try {
+      // Loading assets can span a transition into the background.
+      requireSurface();
       targetSize ??= page.size;
       coreInfo = coreInfo.copyWith(
         pages: [for (var i = 0; i < coreInfo.pages.length; ++i) page],
       );
-      return await ScreenshotController.widgetToUiImage(
+      final image = await ScreenshotController.widgetToUiImage(
         EditorExporterTheme(
           targetSize: targetSize,
           child: CanvasPreview(
@@ -194,6 +211,11 @@ abstract class EditorExporter {
         targetSize: targetSize,
         delay: isThisATest ? .zero : const Duration(milliseconds: 200),
       );
+      if (!canRasterize) {
+        image.dispose();
+        throw const RasterSurfaceUnavailable();
+      }
+      return image;
     } finally {
       for (final image in imagesToLoad) unawaited(image.loadOut());
       page.disposeClonedData();

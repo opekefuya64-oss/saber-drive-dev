@@ -33,21 +33,24 @@ class DriveFixture {
   var path = '/线性代数/第一讲';
   late String noteId;
   NoteMetadataIndex open() => NoteMetadataIndex(noteIndexFile(store));
-  NoteSyncCoordinator coordinator() => NoteSyncCoordinator(
-    openIndex: open,
-    library: library,
-    canPublish: () => active,
-    output: null,
-    clock: () => now,
-    publish: PairedNotePublisher(
-      api: client,
-      library: library,
-      space: DriveSpace.sample,
-      store: store,
-      openIndex: open,
-      accountActive: () => active,
-    ).publish,
-  );
+  NoteSyncCoordinator coordinator({bool foreground = true}) =>
+      NoteSyncCoordinator(
+        foreground: foreground,
+        openIndex: open,
+        library: library,
+        canPublish: () => active,
+        output: null,
+        clock: () => now,
+        publish: PairedNotePublisher(
+          api: client,
+          library: library,
+          space: DriveSpace.sample,
+          store: store,
+          openIndex: open,
+          accountActive: () => active,
+          foreground: foreground,
+        ).publish,
+      );
   DriveTree get tree => DriveTree(
     api: client,
     index: index,

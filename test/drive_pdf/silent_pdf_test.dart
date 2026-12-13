@@ -14,6 +14,7 @@ import 'package:saber/data/drive_pdf/silent_pdf_export.dart';
 import 'package:saber/data/flavor_config.dart';
 import 'package:saber/data/note_storage/note_file_group_store.dart';
 import 'package:saber/data/note_storage/snapshot_document.dart';
+import 'package:saber/data/raster_surface_unavailable.dart';
 import 'package:saber/data/tools/stroke_properties.dart';
 
 import '../utils/drive_course.dart';
@@ -108,6 +109,48 @@ void main() {
       }
     },
   );
+
+  test('paused export keeps vector output and defers GPU layers', () async {
+    final binding = TestWidgetsFlutterBinding.ensureInitialized();
+    if (binding.lifecycleState == null) {
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    }
+    final info = makeCourse(input, [0]);
+    addTearDown(info.dispose);
+    final plain = await commitCourse(store, info);
+    info.pages.first.quill.controller.document.insert(0, 'Deferred text');
+    final rich = await commitCourse(store, info, expected: plain);
+    final vector = File('${root.path}/vector.pdf');
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    try {
+      expect(await SilentPdfExport.write(store, plain, vector), 1);
+      await expectLater(
+        SilentPdfExport.write(store, rich, output),
+        throwsA(isA<RasterSurfaceUnavailable>()),
+      );
+      expect(output.existsSync(), isFalse);
+      expect(
+        root.listSync().where((e) => e.path.contains('.export-')),
+        isEmpty,
+      );
+    } finally {
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    }
+    expect(await SilentPdfExport.write(store, rich, output), 1);
+    final pdf = await PdfDocument.openFile(output.path);
+    try {
+      expect(
+        (await pdf.pages.single.loadText())?.fullText,
+        contains('Topic 1'),
+      );
+    } finally {
+      await pdf.dispose();
+    }
+  });
 
   test('vector source and ink survive a transparent image layer', () async {
     final info = makeCourse(input, [1]);

@@ -7,6 +7,7 @@ import 'package:logging/logging.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:perfect_freehand/perfect_freehand.dart';
 import 'package:saber/components/canvas/_stroke.dart';
+import 'package:saber/components/canvas/save_indicator.dart';
 import 'package:saber/data/editor/editor_core_info.dart';
 import 'package:saber/data/editor/editor_history.dart';
 import 'package:saber/data/editor/page.dart';
@@ -190,6 +191,112 @@ void main() {
           final saved = await EditorCoreInfo.loadFromFilePath(path);
           expect(saved.pages.first.strokes, hasLength(1));
           saved.dispose();
+        });
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pumpAndSettle();
+      },
+      timeout: const Timeout(Duration(seconds: 25)),
+    );
+  }
+
+  for (final hideDuringSave in [false, true]) {
+    testWidgets(
+      'hide ${hideDuringSave ? "during" : "before"} save commits ink without using the raster surface',
+      (tester) async {
+        final directory = Directory.systemTemp.createTempSync(
+          'saber-editor-pause-',
+        );
+        addTearDown(() => directory.delete(recursive: true));
+        setupMockPathProvider();
+        setupMockFlutterSecureStorage();
+        setupMockPrinting();
+        setupMockWindowManager();
+        FlavorConfig.setup();
+        await FileManager.init(
+          documentsDirectory: directory.path,
+          shouldWatchRootDirectory: false,
+        );
+        const path = '/pause';
+        await tester.pumpWidget(
+          TranslationProvider(
+            child: MaterialApp(home: Editor(path: path)),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final editor = tester.state<EditorState>(find.byType(Editor));
+        await tester.runAsync(() async {
+          while (editor.coreInfo.filePath != path) {
+            await Future<void>.delayed(const Duration(milliseconds: 5));
+          }
+        });
+        await tester.pumpAndSettle();
+        final binding = tester.binding;
+        if (binding.lifecycleState == null) {
+          binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        }
+        expect(binding.lifecycleState, AppLifecycleState.resumed);
+        void hide() {
+          binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+          binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+          binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        }
+
+        void resume() {
+          binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+          binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+          binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        }
+
+        final previous = FileManager.onDriveCommit;
+        final committed = <int>[];
+        FileManager.onDriveCommit =
+            (snapshot, {required created, required urgent}) async {
+              if (urgent) return;
+              committed.add(snapshot.version);
+              if (hideDuringSave && committed.length == 1) hide();
+            };
+        final preview = FileManager.getFile('$path${Editor.extension}.p');
+        editor.drawTestStroke();
+        await tester.pump();
+        try {
+          await tester.runAsync(() async {
+            if (!hideDuringSave) hide();
+            await editor.saveToFile();
+            expect(binding.lifecycleState, AppLifecycleState.paused);
+            expect(editor.history.isCurrentStateSaved, isTrue);
+            final saved = await EditorCoreInfo.loadFromFilePath(path);
+            expect(saved.pages.first.strokes, hasLength(1));
+            expect(saved.committedSnapshot?.version, 1);
+            saved.dispose();
+            expect(committed, [1]);
+            expect(
+              preview.existsSync(),
+              isFalse,
+              reason: 'A hidden editor requested a GPU thumbnail',
+            );
+          });
+        } finally {
+          if (binding.lifecycleState == AppLifecycleState.paused) resume();
+          FileManager.onDriveCommit = previous;
+        }
+        // The resumed frame and screenshot timer use the fake clock, while
+        // the picture readback and file write progress on the real one.
+        final timer = Stopwatch()..start();
+        do {
+          await tester.pump(const Duration(milliseconds: 16));
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+        } while ((!preview.existsSync() ||
+                preview.lengthSync() < 8 ||
+                editor.savingState.value != SavingState.saved) &&
+            timer.elapsed < const Duration(seconds: 3));
+        await tester.runAsync(() async {
+          expect(preview.existsSync(), isTrue, reason: 'No resumed preview');
+          expect((await preview.readAsBytes()).take(4), [137, 80, 78, 71]);
+          final reopened = await EditorCoreInfo.loadFromFilePath(path);
+          expect(reopened.committedSnapshot?.version, 1);
+          reopened.dispose();
         });
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pumpAndSettle();

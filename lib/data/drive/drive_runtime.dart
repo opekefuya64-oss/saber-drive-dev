@@ -5,7 +5,6 @@ import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
-import 'package:saber/components/canvas/pencil_shader.dart';
 import 'package:saber/data/drive/drive_api.dart';
 import 'package:saber/data/drive/drive_authorization.dart';
 import 'package:saber/data/drive/drive_library.dart';
@@ -13,6 +12,7 @@ import 'package:saber/data/drive/drive_run_queue.dart';
 import 'package:saber/data/drive/drive_tree.dart';
 import 'package:saber/data/drive/drive_workspace.dart';
 import 'package:saber/data/drive/queued_drive_sample.dart';
+import 'package:saber/data/editor/editor_exporter.dart';
 import 'package:saber/data/file_manager/file_manager.dart';
 import 'package:saber/data/flavor_config.dart';
 import 'package:saber/data/note_storage/note_file_group_store.dart';
@@ -217,12 +217,15 @@ class DriveRuntime {
       if (!space.active || !space.options.automatic) return true;
       if (!space.options.allows(await Connectivity().checkConnectivity()))
         return false;
-      if (space.options.pdf) await _shader();
       final run = DriveRuntime._(session.$1, session.$2, space);
       api = run.client();
       await space.prepare();
       await space.replay();
-      final pending = await space.pump(api, allowed: () => run._active);
+      final pending = await space.pump(
+        api,
+        allowed: () => run._active,
+        foreground: false,
+      );
       return !pending;
     } on DriveFailure catch (failure) {
       return failure.code != .network;
@@ -232,9 +235,6 @@ class DriveRuntime {
       api?.close();
     }
   }
-
-  static Future<void>? _shaderLoaded;
-  static Future<void> _shader() => _shaderLoaded ??= PencilShader.init();
 
   DriveApi client() {
     final credentials = _auth.tokenProvider();
@@ -299,7 +299,7 @@ class DriveRuntime {
 
   static Future<void> _scheduleOffline(DriveWorkspace writer) async {
     try {
-      final due = await writer.nextWake();
+      final due = await writer.nextWake(foreground: false);
       if (due == null || !writer.active || !writer.options.automatic) return;
       final delay = Duration(
         milliseconds: due - DateTime.now().millisecondsSinceEpoch,
@@ -361,7 +361,9 @@ class DriveRuntime {
     _timer?.cancel();
     if (!_active || !workspace.options.automatic) return;
     try {
-      final due = await workspace.nextWake();
+      final due = await workspace.nextWake(
+        foreground: EditorExporter.canRasterize,
+      );
       if (generation != _armGeneration ||
           !_active ||
           due == null ||
@@ -402,6 +404,7 @@ class DriveRuntime {
         api,
         allowed: () => _active,
         manual: manual,
+        foreground: EditorExporter.canRasterize,
       );
       _notify();
       if (pending) await arm();

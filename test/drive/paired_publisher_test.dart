@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' show AppLifecycleState;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pdfrx/pdfrx.dart';
@@ -9,6 +10,7 @@ import 'package:saber/data/note_storage/note_file_group_store.dart';
 import 'package:saber/data/note_storage/note_metadata_index.dart';
 import 'package:saber/data/tools/stroke_properties.dart';
 
+import '../utils/drive_course.dart';
 import '../utils/drive_fixture.dart';
 import '../utils/simulated_drive.dart';
 import '../utils/test_mock_channel_handlers.dart';
@@ -97,6 +99,93 @@ void main() {
     expect(cloud.files[cloud.pdf.parent]?.name, '物理');
     expect(cloud.files[cloud.source.parent]?.name, '物理');
   });
+
+  test(
+    'headless rich PDF waits for the surface while Source completes',
+    () async {
+      final binding = TestWidgetsFlutterBinding.ensureInitialized();
+      if (binding.lifecycleState == null) {
+        binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      }
+      final input = File('${f.root.path}/rich.pdf');
+      writeCoursePdf(input, 1);
+      final info = makeCourse(input, [0]);
+      addTearDown(info.dispose);
+      info.pages.first.quill.controller.document.insert(0, 'Render on return');
+      f.record(await commitCourse(f.store, info, path: f.path));
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      try {
+        await f.drain();
+        expect(f.value('source_version'), 1);
+        expect(f.value('pdf_version'), 0);
+        expect(cloud.commits, 1);
+        final deferred = f.jobs.single;
+        expect(deferred['last_error'], 'foreground');
+        expect(deferred['conflict'], 0);
+        expect(deferred['attempts'], 0);
+        expect(deferred['lease_until'], isNull);
+        expect(deferred['active'], 1);
+        f.reopen();
+        expect(f.index.nextWake(f.library), lessThanOrEqualTo(f.now));
+        expect(f.index.nextWake(f.library, foreground: false), isNull);
+        expect(
+          f.index.claim(f.library, f.now + 600000, foreground: false),
+          isNull,
+        );
+      } finally {
+        binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+        binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+        binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      }
+      await f.drain();
+      expect(f.value('source_version'), 1);
+      expect(f.value('pdf_version'), 1);
+      expect(cloud.commits, 2);
+      expect(f.jobs, isEmpty);
+    },
+  );
+
+  test(
+    'worker defers only the rich layer and keeps publishing newer source',
+    () async {
+      final input = File('${f.root.path}/worker.pdf');
+      writeCoursePdf(input, 1);
+      final info = makeCourse(input, [0]);
+      addTearDown(info.dispose);
+      info.pages.first.quill.controller.document.insert(0, 'First');
+      final first = await commitCourse(f.store, info, path: f.path);
+      f.record(first);
+      final background = f.coordinator(foreground: false);
+      addTearDown(background.dispose);
+      expect(await background.runOne(), isTrue);
+      expect(await background.runOne(), isTrue);
+      expect(await background.runOne(), isFalse);
+      expect(f.value('source_version'), 1);
+      expect(f.value('pdf_version'), 0);
+      expect(f.jobs.single['last_error'], 'foreground');
+      expect(cloud.sessions, 1);
+      info.pages.first.quill.controller.document.insert(0, 'Second');
+      f.record(
+        await commitCourse(f.store, info, path: f.path, expected: first),
+      );
+      expect(await background.runOne(), isTrue);
+      expect(await background.runOne(), isFalse);
+      expect(f.value('source_version'), 2);
+      expect(f.value('pdf_version'), 0);
+      expect(cloud.commits, 2);
+      expect(f.index.nextWake(f.library, foreground: false), isNull);
+      f.reopen();
+      await f.drain();
+      expect(f.value('pdf_version'), 2);
+      expect(f.jobs, isEmpty);
+      expect(
+        cloud.files.values.where((file) => file.name.endsWith('.pdf')),
+        hasLength(1),
+      );
+    },
+  );
 
   test(
     'lost PDF completion is confirmed without another render or new media',

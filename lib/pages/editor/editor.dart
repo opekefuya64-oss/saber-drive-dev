@@ -40,6 +40,7 @@ import 'package:saber/data/extensions/matrix4_extensions.dart';
 import 'package:saber/data/file_manager/file_manager.dart';
 import 'package:saber/data/nextcloud/saber_syncer.dart';
 import 'package:saber/data/prefs.dart';
+import 'package:saber/data/raster_surface_unavailable.dart';
 import 'package:saber/data/tools/_tool.dart';
 import 'package:saber/data/tools/eraser.dart';
 import 'package:saber/data/tools/highlighter.dart';
@@ -165,6 +166,7 @@ class EditorState extends State<Editor> {
   Timer? _delayedSaveTimer;
   Future<void>? _saveTask;
   AppLifecycleListener? _saveLifecycle;
+  var _previewPending = false;
   var _leaving = false;
   var _disposing = false;
   var _indexWarningShown = false;
@@ -197,6 +199,7 @@ class EditorState extends State<Editor> {
     DynamicMaterialApp.addFullscreenListener(_setState);
     _saveLifecycle = AppLifecycleListener(
       onHide: () => unawaited(saveToFile()),
+      onResume: _resumePreview,
       onDetach: () => unawaited(saveToFile()),
     );
 
@@ -240,6 +243,7 @@ class EditorState extends State<Editor> {
       return;
     }
     _openedIn = library;
+    _previewPending = false;
     coreInfo = loaded;
     if (_sameLibrary) {
       unawaited(FileManager.noteOpened(filePath, loaded.committedSnapshot));
@@ -1050,9 +1054,13 @@ class EditorState extends State<Editor> {
       return Future.value();
     }
 
+    return _startSave(_drainSaves);
+  }
+
+  Future<void> _startSave(Future<void> Function() work) {
     _delayedSaveTimer?.cancel();
     // Publish the task before serialization or any synchronous callbacks.
-    final task = Future<void>.microtask(_drainSaves).whenComplete(() {
+    final task = Future<void>.microtask(work).whenComplete(() {
       _saveTask = null;
       if (savingState.value == .saved && !history.isCurrentStateSaved) {
         autosaveAfterDelay();
@@ -1159,8 +1167,45 @@ class EditorState extends State<Editor> {
   bool _saveChangedSince(EditorSavepoint captured) =>
       history.savepoint.generation != captured.generation || _renameRequested;
 
+  // Android can drop the GLES surface before onHide's disk write returns.
+  // A preview is optional. Resume it after a new frame without committing
+  // the same note again. Share the save task so a route exit cannot dispose
+  // the page during capture or miss ink added while the preview is produced.
+  void _resumePreview() {
+    if (!_previewPending) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          _disposing ||
+          !_sameLibrary ||
+          !_previewPending ||
+          _saveTask != null ||
+          _renameRequested ||
+          !history.isCurrentStateSaved ||
+          coreInfo.readOnly ||
+          !EditorExporter.canRasterize) {
+        return;
+      }
+      final captured = history.savepoint;
+      final path = coreInfo.filePath + Editor.extension;
+      unawaited(
+        _startSave(() async {
+          if (!_disposing && _sameLibrary && !_saveChangedSince(captured)) {
+            await _writePreview(path, captured);
+          }
+          if (_saveChangedSince(captured)) {
+            await _drainSaves();
+          } else {
+            savingState.value = .saved;
+          }
+        }),
+      );
+    });
+  }
+
   Future<void> _writePreview(String filePath, EditorSavepoint captured) async {
+    _previewPending = false;
     try {
+      EditorExporter.requireSurface();
       final page = coreInfo.pages.first;
       // An immediate back gesture can be the only save of an imported
       // document. Refresh the preview for a ready page, but never delay
@@ -1180,6 +1225,7 @@ class EditorState extends State<Editor> {
         pixelRatio: 1,
       );
       try {
+        EditorExporter.requireSurface();
         final png = await thumbnail.toByteData(format: .png);
         if (!_disposing &&
             _sameLibrary &&
@@ -1194,6 +1240,8 @@ class EditorState extends State<Editor> {
       } finally {
         thumbnail.dispose();
       }
+    } on RasterSurfaceUnavailable {
+      _previewPending = true;
     } catch (error, stack) {
       log.warning('Failed to update note preview', error, stack);
     }

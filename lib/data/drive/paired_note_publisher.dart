@@ -22,6 +22,7 @@ class PairedNotePublisher {
     required this.store,
     required this.openIndex,
     required this.accountActive,
+    this.foreground = true,
   });
   final DriveApi api;
   final NoteLibrary library;
@@ -29,6 +30,7 @@ class PairedNotePublisher {
   final NoteFileGroupStore store;
   final NoteMetadataIndex Function() openIndex;
   final bool Function() accountActive;
+  final bool foreground;
 
   Future<RemoteNoteVersion> publish(
     SyncClaim claim,
@@ -347,6 +349,7 @@ class _Publication {
             owner.store,
             claim.snapshot,
             temp,
+            allowRasterization: owner.foreground,
             cancelled: () => !owner.accountActive(),
             progress: (n, total) {
               if (n % 20 == 0) persist();
