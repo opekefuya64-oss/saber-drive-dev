@@ -6,6 +6,8 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:saber/data/drive/drive_api.dart';
 
+part 'drive_commit_probe.dart';
+
 /// Durable state for the deliberately isolated, single-writer Phase 1 lab.
 class DriveLab {
   new({

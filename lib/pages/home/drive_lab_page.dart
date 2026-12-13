@@ -169,6 +169,30 @@ class _DriveLabPageState extends State<DriveLabPage> {
     }
   }
 
+  Future<void> _checkTwoSessions(DriveLab lab) async {
+    final peer = DriveApi.authenticated(_authorization.tokenProvider());
+    try {
+      final trial = await lab.checkTwoSessions(peer);
+      final tag = trial.sawStrongTag
+          ? '两次 PATCH 使用同一强 ETag'
+          : '没有强 ETag，无法验证条件覆盖';
+      final outcome = trial.bothPublished
+          ? '两个会话均能提交，较晚的提交覆盖了前一次'
+          : trial.observedPreconditionFailure
+          ? '本次旧会话收到 HTTP 412，已核对首个版本仍在'
+          : '旧会话收到 HTTP ${trial.rejection}，不足以确认条件保护';
+      for (final file in [trial.base, trial.first, trial.last]) {
+        _file(file);
+      }
+      _record(
+        '$tag。$outcome。版本 ${trial.base.version} → ${trial.first.version} → ${trial.last.version}。'
+        '本次结果仅限测试样本，仍须保持单台设备写入。',
+      );
+    } finally {
+      peer.close();
+    }
+  }
+
   void _file(DriveFile file) {
     _record(
       'fileId ${file.id} · version ${file.version}'
@@ -306,6 +330,11 @@ class _DriveLabPageState extends State<DriveLabPage> {
                     if (await queued.pump(_api!)) _requestSourceWake();
                   }),
                   child: const Text('Resume source queue'),
+                ),
+                OutlinedButton(
+                  onPressed: () =>
+                      _run('双会话提交检查', () => _checkTwoSessions(lab)),
+                  child: const Text('测试双会话提交（新建独立样本）'),
                 ),
               ],
             ],

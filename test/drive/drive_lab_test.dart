@@ -227,6 +227,117 @@ void main() {
     },
   );
 
+  DriveApi secondSession({
+    String account = 'first',
+    Future<http.Response> Function(http.Request)? handler,
+  }) {
+    final peer = DriveApi(
+      MockClient(handler ?? server.handle),
+      ({rejectedToken}) async => account,
+      pause: (_) async {},
+    );
+    addTearDown(peer.close);
+    return peer;
+  }
+
+  for (final protects in [true, false]) {
+    test('isolated commit check with final precondition $protects', () async {
+      final normal = await lab.upload(update: false);
+      server.conditionalCommit = protects;
+      final result = await lab.checkTwoSessions(secondSession());
+      expect(result.sawStrongTag, isTrue);
+      expect(result.observedPreconditionFailure, protects);
+      expect(result.bothPublished, !protects);
+      expect(result.rejection, protects ? 412 : null);
+      expect(result.base.id, isNot(normal.id));
+      expect(result.base.version, '1');
+      expect(result.first.version, '2');
+      expect(result.last.version, protects ? '2' : '3');
+      expect(
+        result.first.sha256Checksum == result.last.sha256Checksum,
+        protects,
+      );
+      expect((await lab.verify()).version, normal.version);
+      final parent = server.files[result.base.parents.single]!;
+      expect(parent.name, 'Commit checks');
+      expect(server.files[parent.parent]!.name, 'Saber Drive Dev Tests');
+      final sessions = server.sessions.values.where(
+        (s) => s.id == result.base.id,
+      );
+      expect(sessions.map((s) => s.ifMatch), [null, '"1"', '"1"']);
+    });
+  }
+
+  test('weak tags do not make a rejection proof of a condition', () async {
+    server.weakEtags = true;
+    final trial = await lab.checkTwoSessions(secondSession());
+    expect(trial.sawStrongTag, isFalse);
+    expect(trial.observedPreconditionFailure, isFalse);
+    expect(trial.bothPublished, isTrue);
+    expect(server.seenCondition, isNull);
+  });
+
+  test('cross-account peer cannot issue an update', () async {
+    await expectLater(
+      lab.checkTwoSessions(secondSession(account: 'second')),
+      throwsA(isA<DriveFailure>()),
+    );
+    expect(server.commits, 1);
+    expect(server.sessions, hasLength(1));
+  });
+
+  test(
+    'unrecognized change before the stale PUT aborts the experiment',
+    () async {
+      final peer = secondSession(
+        handler: (request) async {
+          if (server.commits == 2 && request.method == 'GET') {
+            final remote = server.files[request.url.pathSegments.last]!;
+            remote.bytes = [88, 99];
+            remote.version++;
+          }
+          return server.handle(request);
+        },
+      );
+      await expectLater(
+        lab.checkTwoSessions(peer),
+        throwsA(isA<DriveFailure>()),
+      );
+      expect(server.commits, 2);
+      expect(server.files.values.singleWhere((f) => f.bytes != null).bytes, [
+        88,
+        99,
+      ]);
+    },
+  );
+
+  test(
+    'ambiguous last response never causes another PUT on that object',
+    () async {
+      final peer = secondSession(
+        handler: (request) async {
+          if (request.method == 'PUT') server.loseCommitResponse = true;
+          return server.handle(request);
+        },
+      );
+      await expectLater(
+        lab.checkTwoSessions(peer),
+        throwsA(isA<DriveFailure>()),
+      );
+      expect(server.commits, 3);
+      final firstId = server.files.values
+          .singleWhere((f) => f.bytes != null)
+          .id;
+      final next = await lab.checkTwoSessions(secondSession());
+      expect(next.last.id, isNot(firstId));
+      expect(server.files[firstId]!.version, 3);
+      expect(
+        server.sessions.values.where((s) => s.id == firstId),
+        hasLength(3),
+      );
+    },
+  );
+
   test('reject an upload location outside the trusted Drive host', () {
     expect(
       () => DriveApi.uploadSession(
