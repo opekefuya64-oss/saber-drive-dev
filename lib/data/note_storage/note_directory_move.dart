@@ -196,7 +196,7 @@ extension NoteDirectoryMove on NoteFileGroupStore {
       final before = await _load(_head(previous.path));
       final after = await _load(_head(current.path));
       if ((before == null && after == null) ||
-          [if (before != null) before, if (after != null) after].any(
+          [?before, ?after].any(
             (head) =>
                 head.noteId != previous.noteId ||
                 head.digest != previous.digest ||

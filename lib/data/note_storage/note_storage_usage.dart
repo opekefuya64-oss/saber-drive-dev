@@ -8,8 +8,8 @@ import 'package:saber/data/note_storage/note_file_group_store.dart';
 /// This is a read-only estimate. It neither opens notes nor assesses whether
 /// their contents could be removed. Links are excluded, even on desktop.
 class NoteStorageUsage {
-  int notes = 0, body = 0, attachments = 0, previews = 0;
-  int blobs = 0, metadata = 0, working = 0, other = 0, skipped = 0;
+  var notes = 0, body = 0, attachments = 0, previews = 0;
+  var blobs = 0, metadata = 0, working = 0, other = 0, skipped = 0;
 
   int get total =>
       body + attachments + previews + blobs + metadata + working + other;

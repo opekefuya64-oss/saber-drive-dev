@@ -11,7 +11,7 @@ import 'package:saber/data/note_storage/note_sync_coordinator.dart';
 /// A new immutable Drive file per source version protects the previous
 /// revision even when a resumable final PUT has no documented atomic fence.
 class DriveNoteSourcePublisher {
-  DriveNoteSourcePublisher({
+  new({
     required this.api,
     required this.store,
     required this.accountId,
@@ -36,13 +36,13 @@ class DriveNoteSourcePublisher {
     await for (final entry in _scratch.list(followLinks: false)) {
       if (entry is! Directory ||
           !p.basename(entry.path).startsWith('archive-') ||
-          !(await entry.stat()).modified.isBefore(cutoff)) {
+          !entry.statSync().modified.isBefore(cutoff)) {
         continue;
       }
       final path = p.join(entry.path, 'source.sba');
-      if (await FileSystemEntity.type(path, followLinks: false) ==
+      if (FileSystemEntity.typeSync(path, followLinks: false) ==
           FileSystemEntityType.file) {
-        if (!(await File(path).lastModified()).isBefore(cutoff)) continue;
+        if (!File(path).lastModifiedSync().isBefore(cutoff)) continue;
         await File(path).delete();
       }
       if (await entry.list(followLinks: false).isEmpty) await entry.delete();

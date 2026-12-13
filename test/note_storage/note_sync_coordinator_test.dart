@@ -208,7 +208,7 @@ void main() {
 }
 
 class _Media {
-  _Media(this.id, this.properties);
+  new(this.id, this.properties);
 
   final String id;
   final Map<String, dynamic> properties;

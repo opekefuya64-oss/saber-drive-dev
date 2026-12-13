@@ -16,7 +16,7 @@ import 'package:saber/data/note_storage/note_file_group_store.dart';
 /// There should be one instance of this class per
 /// [EditorCoreInfo] instance.
 class AssetCache {
-  AssetCache({this.immutableAssets = const []});
+  new({this.immutableAssets = const []});
 
   final List<String> immutableAssets;
 

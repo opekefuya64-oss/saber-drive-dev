@@ -12,14 +12,14 @@ typedef NotePublisher = Future<RemoteNoteVersion> Function(
 );
 
 class LostNoteSyncLease implements Exception {
-  const LostNoteSyncLease();
+  const new();
 }
 
 /// Both a foreground timer and a background entry point use this runner.
 /// This service holds no queue in memory. The database supplies the next wake
 /// and fences every resumed upload with a lease specific to that attempt.
 class NoteSyncCoordinator {
-  NoteSyncCoordinator({
+  new({
     required this.openIndex,
     required this.library,
     required this.publish,

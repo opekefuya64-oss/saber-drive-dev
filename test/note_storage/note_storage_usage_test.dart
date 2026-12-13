@@ -34,7 +34,7 @@ void main() {
       final file = File('${root.path}/${entry.key}');
       await file.parent.create(recursive: true);
       await file.writeAsBytes(List.filled(entry.value, 41));
-      times[file.path] = await file.lastModified();
+      times[file.path] = file.lastModifiedSync();
     }
     final result = await NoteStorageUsage.measure(root);
     expect(result.notes, 2);
@@ -49,7 +49,7 @@ void main() {
     expect(result.skipped, 0);
     final actual = <String, DateTime>{};
     await for (final file in root.list(recursive: true)) {
-      if (file is File) actual[file.path] = await file.lastModified();
+      if (file is File) actual[file.path] = file.lastModifiedSync();
     }
     expect(actual, times);
   });

@@ -15,7 +15,7 @@ enum NoteOutput { source, pdf }
 typedef SyncKey = ({NoteLibrary library, String noteId, NoteOutput output});
 
 class SyncClaim {
-  SyncClaim(
+  new(
     this.key, {
     required this.version,
     required this.snapshot,
@@ -39,7 +39,7 @@ typedef RemoteNoteVersion = ({String id, String version, String? revision});
 /// One connection per worker. Write transactions arbitrate across processes
 /// and isolates. Network work takes place outside transactions.
 class NoteMetadataIndex {
-  NoteMetadataIndex(File file) : _db = sqlite3.open(file.path) {
+  new(File file) : _db = sqlite3.open(file.path) {
     try {
       _db.execute('PRAGMA busy_timeout = 1500');
       _db.execute('PRAGMA foreign_keys = ON');
@@ -75,7 +75,7 @@ class NoteMetadataIndex {
   void _migrate() => _transaction(() {
     switch (_db.select('PRAGMA user_version').single.values.single as int) {
       case 0:
-        _db.execute("""
+        _db.execute('''
           CREATE TABLE notes(
             account TEXT NOT NULL, library TEXT NOT NULL, id TEXT NOT NULL,
             path TEXT NOT NULL, store_id TEXT,
@@ -113,11 +113,11 @@ class NoteMetadataIndex {
             FOREIGN KEY(account,library,note_id) REFERENCES notes(account,library,id)
           );
           PRAGMA user_version = 1;
-        """);
+        ''');
         continue upgrade;
       upgrade:
       case 1:
-        _db.execute("""
+        _db.execute('''
           ALTER TABLE notes ADD COLUMN keep_offline INTEGER NOT NULL DEFAULT 0;
           ALTER TABLE notes ADD COLUMN cloud_only INTEGER NOT NULL DEFAULT 0;
           ALTER TABLE jobs ADD COLUMN last_error TEXT;
@@ -132,11 +132,11 @@ class NoteMetadataIndex {
             UNIQUE(account, library, file_id)
           );
           PRAGMA user_version = 2;
-        """);
+        ''');
         continue catalog;
       catalog:
       case 2:
-        _db.execute("""
+        _db.execute('''
           ALTER TABLE notes ADD COLUMN source_issue TEXT;
           ALTER TABLE notes ADD COLUMN pdf_issue TEXT;
           CREATE TABLE restores(
@@ -147,7 +147,7 @@ class NoteMetadataIndex {
             FOREIGN KEY(account,library,note_id) REFERENCES notes(account,library,id)
           );
           PRAGMA user_version = 3;
-        """);
+        ''');
       case 3:
         return;
       default:
@@ -241,10 +241,10 @@ class NoteMetadataIndex {
   String _registerPath(NoteLibrary library, String path, int now) {
     final key = _library(library);
     _db.execute(
-      """
+      '''
       INSERT INTO notes(account,library,id,path,accessed_at) VALUES(?,?,?,?,?)
       ON CONFLICT(account,library,path) DO NOTHING
-      """,
+      ''',
       [...key, _uuid.v4(), path, now],
     );
     return _db.select(
@@ -290,10 +290,10 @@ class NoteMetadataIndex {
     String id,
   ) => _transaction(() {
     _db.execute(
-      """
+      '''
       INSERT INTO drive_folders(account,library,parent,name,role,file_id)
       VALUES(?,?,?,?,?,?) ON CONFLICT(account,library,parent,name) DO NOTHING
-    """,
+    ''',
       [..._library(library), parent, name, role, id],
     );
     final saved = folder(library, parent, name)!;
@@ -358,10 +358,10 @@ class NoteMetadataIndex {
     }
     final encoded = jsonEncode(snapshot.toJson());
     _db.execute(
-      """
+      '''
       UPDATE notes SET path=?,store_id=?,local_version=?,digest=?,snapshot=?,
         accessed_at=?,modified_at=? WHERE account=? AND library=? AND id=?
-      """,
+      ''',
       [
         snapshot.path,
         snapshot.noteId,
@@ -375,10 +375,10 @@ class NoteMetadataIndex {
       ],
     );
     _db.execute(
-      """
+      '''
       INSERT OR IGNORE INTO receipts(account,library,note_id,version,digest,committed_at)
       VALUES(?,?,?,?,?,?)
-      """,
+      ''',
       [
         ...libraryKey,
         id,
@@ -436,7 +436,7 @@ class NoteMetadataIndex {
     final delayMs = delay.inMilliseconds;
     final maximum = max(maxDebounce.inMilliseconds, delayMs * 3);
     _db.execute(
-      """
+      '''
       INSERT INTO jobs(account,library,note_id,output,wanted,wanted_snapshot,first_requested,due,delay_ms)
       VALUES(?,?,?,?,?,?,?,?,?)
       ON CONFLICT(account,library,note_id,output) DO UPDATE SET
@@ -448,7 +448,7 @@ class NoteMetadataIndex {
           ELSE MIN(excluded.due,jobs.first_requested+?) END
       WHERE excluded.wanted>jobs.wanted OR
         (excluded.wanted=jobs.wanted AND excluded.wanted_snapshot<>jobs.wanted_snapshot)
-      """,
+      ''',
       [
         ..._key(key),
         snapshot.version,
@@ -462,10 +462,10 @@ class NoteMetadataIndex {
   }
 
   void requestNow(NoteLibrary library, String noteId, int now) => _db.execute(
-    """
+    '''
     UPDATE jobs SET due=MIN(due,?),delay_ms=0
     WHERE account=? AND library=? AND note_id=? AND attempts=0
-    """,
+    ''',
     [now, ..._library(library), noteId],
   );
 
@@ -497,13 +497,13 @@ class NoteMetadataIndex {
   int? nextWake(NoteLibrary library, {NoteOutput? output}) =>
       _db
               .select(
-                """
+                '''
     SELECT MIN(MAX(due,COALESCE((
       SELECT MAX(b.lease_until) FROM jobs b
       WHERE b.account=j.account AND b.library=j.library
     ),0))) AS due
     FROM jobs j WHERE account=? AND library=? AND conflict=0 AND (? IS NULL OR output=?)
-    """,
+    ''',
                 [..._library(library), output?.name, output?.name],
               )
               .single['due']
@@ -513,13 +513,13 @@ class NoteMetadataIndex {
       _transaction(() {
         final row = _db
             .select(
-              """
+              '''
       SELECT * FROM jobs j WHERE account=? AND library=? AND conflict=0 AND due<=?
       AND (? IS NULL OR output=?)
       AND NOT EXISTS (SELECT 1 FROM jobs b WHERE b.account=j.account
           AND b.library=j.library AND b.lease_until>?)
       ORDER BY due,note_id,output DESC LIMIT 1
-      """,
+      ''',
               [..._library(library), now, output?.name, output?.name, now],
             )
             .singleOrNull;
@@ -536,10 +536,10 @@ class NoteMetadataIndex {
         final operation = row['operation'] as String? ?? _uuid.v4();
         final lease = _uuid.v4();
         _db.execute(
-          """
+          '''
       UPDATE jobs SET active=?,active_snapshot=?,operation=?,lease=?,lease_until=?
       WHERE $_jobKey
-      """,
+      ''',
           [
             version,
             snapshot,
@@ -566,10 +566,10 @@ class NoteMetadataIndex {
 
   bool checkpoint(SyncClaim claim, Map<String, dynamic> fields, int now) {
     _db.execute(
-      """
+      '''
       UPDATE jobs SET checkpoint=?,lease_until=?
       WHERE $_jobKey AND lease=? AND active=? AND lease_until>?
-      """,
+      ''',
       [
         jsonEncode(fields),
         now + leaseTime.inMilliseconds,
@@ -602,19 +602,19 @@ class NoteMetadataIndex {
         final key = claim.key;
         final column = key.output == .source ? 'source_version' : 'pdf_version';
         _db.execute(
-          """
+          '''
       UPDATE notes SET $column=MAX($column,?),synced_at=?
       WHERE account=? AND library=? AND id=?
-      """,
+      ''',
           [claim.version, now, ..._library(key.library), key.noteId],
         );
         _db.execute(
-          """
+          '''
       INSERT INTO remote_files(account,library,note_id,output,file_id,version,revision,path,verified)
       VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(account,library,note_id,output) DO UPDATE SET
         file_id=excluded.file_id,version=excluded.version,revision=excluded.revision,
         path=excluded.path, verified=excluded.verified
-      """,
+      ''',
           [
             ..._key(key),
             remote.id,
@@ -628,11 +628,11 @@ class NoteMetadataIndex {
           _db.execute('DELETE FROM jobs WHERE $_jobKey', _key(key));
         } else {
           _db.execute(
-            """
+            '''
         UPDATE jobs SET active=NULL,active_snapshot=NULL,operation=NULL,lease=NULL,
           lease_until=NULL,checkpoint=NULL,attempts=0,last_error=NULL,
           due=MAX(?,first_requested+delay_ms) WHERE $_jobKey
-        """,
+        ''',
             [now, ..._key(key)],
           );
         }
@@ -655,20 +655,20 @@ class NoteMetadataIndex {
     final wait = min(6 * 60 * 60, 2 << min(claim.attempts, 14));
     final waitMs = max(wait * 1000, retryAfter?.inMilliseconds ?? 0);
     _db.execute(
-      """
+      '''
       UPDATE jobs SET lease=NULL,lease_until=NULL,attempts=attempts+1,due=?,conflict=?,last_error=?
       WHERE $_jobKey
-      """,
-      [now + waitMs, conflict ? 1 : 0, error, ..._key(claim.key)],
+      ''',
+      [now + waitMs, if (conflict) 1 else 0, error, ..._key(claim.key)],
     );
     return true;
   });
 
   Row? _leased(SyncClaim claim, int now) => _db
       .select(
-        """
+        '''
     SELECT * FROM jobs WHERE $_jobKey AND lease=? AND active=? AND lease_until>?
-    """,
+    ''',
         [..._key(claim.key), claim.lease, claim.version, now],
       )
       .singleOrNull;

@@ -213,14 +213,14 @@ void main() {
       await projection().parent.create(recursive: true);
       await projection().writeAsBytes([1]);
       await projection('.0').writeAsBytes([5]);
-      final modification = await projection('.0').lastModified();
+      final modification = projection('.0').lastModifiedSync();
       final old = (await store.open(path, adopt: true))!;
       final next = await store.commit(path, [
         (file: null, bytes: [2]),
         (file: store.member(old, 1), bytes: null),
       ], expected: old);
       expect(store.member(next, 1).path, store.member(old, 1).path);
-      expect(await projection('.0').lastModified(), modification);
+      expect(projection('.0').lastModifiedSync(), modification);
       expect(await store.member(old, 0).readAsBytes(), [1]);
     },
   );

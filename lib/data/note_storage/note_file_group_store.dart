@@ -17,7 +17,7 @@ typedef SnapshotPart = ({String digest, int length});
 enum NoteCommitStage { prepared, attachment, body, cleaned, indexed }
 
 class NoteSnapshot {
-  NoteSnapshot({
+  new({
     required this.noteId,
     required this.path,
     required this.version,
@@ -33,7 +33,7 @@ class NoteSnapshot {
     }
   }
 
-  factory NoteSnapshot.fromJson(Map<String, dynamic> json) => NoteSnapshot(
+  factory fromJson(Map<String, dynamic> json) => NoteSnapshot(
     noteId: json['noteId'] as String,
     path: json['path'] as String,
     version: json['version'] as int,
@@ -87,7 +87,7 @@ class NoteSnapshot {
 /// by Saber. The head manifest is the single publication point for consumers
 /// that need the whole group, including synchronization.
 class NoteFileGroupStore {
-  NoteFileGroupStore(this.root, {this.afterStage, this.onRetired});
+  new(this.root, {this.afterStage, this.onRetired});
 
   static const storageName = '.saber-local-versions';
   static const _uuid = Uuid();
@@ -542,7 +542,7 @@ class NoteFileGroupStore {
   ) async {
     await staged.rename(target.path);
     _checked.remove(staged.path);
-    _remember(target, part, await target.stat());
+    _remember(target, part, target.statSync());
   }
 
   Future<void> _writeJson(File target, NoteSnapshot snapshot) async {
@@ -596,7 +596,7 @@ class NoteFileGroupStore {
     await for (final entry in _staging.list(followLinks: false)) {
       if (entry is File &&
           !_liveStaging.contains(entry.path) &&
-          (await entry.lastModified()).isBefore(oldestLive)) {
+          entry.lastModifiedSync().isBefore(oldestLive)) {
         await entry.delete();
       }
     }
@@ -618,7 +618,7 @@ class NoteFileGroupStore {
     bool force = false,
   }) async {
     if (FileSystemEntity.isLinkSync(file.path)) return false;
-    final before = await file.stat();
+    final before = file.statSync();
     if (before.type != FileSystemEntityType.file || before.size != part.length)
       return false;
     final cached = _checked[file.path];
@@ -629,7 +629,7 @@ class NoteFileGroupStore {
       return true;
     }
     if (await _hash(file) != part.digest) return false;
-    final after = await file.stat();
+    final after = file.statSync();
     if (after.modified != before.modified ||
         after.changed != before.changed ||
         after.size != before.size) {

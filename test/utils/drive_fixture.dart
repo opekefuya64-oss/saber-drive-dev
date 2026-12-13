@@ -28,9 +28,9 @@ class DriveFixture {
   late final DriveApi client;
   late NoteMetadataIndex index;
 
-  int now = 10000;
-  bool active = true;
-  String path = '/线性代数/第一讲';
+  var now = 10000;
+  var active = true;
+  var path = '/线性代数/第一讲';
   late String noteId;
   NoteMetadataIndex open() => NoteMetadataIndex(noteIndexFile(store));
   NoteSyncCoordinator coordinator() => NoteSyncCoordinator(

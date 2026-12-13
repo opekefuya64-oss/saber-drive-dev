@@ -15,7 +15,7 @@ import 'package:saber/data/note_storage/note_sync_coordinator.dart';
 const driveQueueTestTask = 'saber-drive-test-source';
 
 class QueuedDriveSample {
-  QueuedDriveSample(this.storage, this.identity)
+  new(this.storage, this.identity)
     : account = identityHash(identity),
       store = NoteFileGroupStore(
         Directory(

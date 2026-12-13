@@ -15,8 +15,8 @@ class SimFile {
   String name, parent, mime;
   Map<String, String> tags;
   Uint8List bytes;
-  int version = 1;
-  bool trashed = false;
+  var version = 1;
+  var trashed = false;
 
   String get etag => '"$id-$version"';
   Map<String, dynamic> get metadata => {
@@ -42,13 +42,13 @@ class _Session {
   final int total;
   final int? prior;
   final bytes = BytesBuilder(copy: false);
-  bool complete = false;
+  var complete = false;
 }
 
 class SimDrive {
   final files = <String, SimFile>{};
   final _sessions = <String, _Session>{};
-  int requests = 0,
+  var requests = 0,
       reserved = 0,
       sessions = 0,
       chunks = 0,
@@ -56,8 +56,8 @@ class SimDrive {
       commits = 0,
       downloads = 0,
       patches = 0;
-  int pageLength = 2;
-  bool loseFinal = false,
+  var pageLength = 2;
+  var loseFinal = false,
       dropFinal = false,
       loseChunk = false,
       loseFolder = false,
