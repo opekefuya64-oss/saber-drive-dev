@@ -17,6 +17,7 @@ import 'package:saber/data/tools/stroke_properties.dart';
 import 'package:workmanager/workmanager.dart';
 
 import '../test/utils/drive_headless_platform.dart';
+import '../test/utils/drive_ink_probe.dart';
 import '../test/utils/simulated_drive.dart';
 
 const _vault = AndroidDriveBindingVault();
@@ -41,6 +42,9 @@ Future<Directory> _support() async {
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  if (const bool.fromEnvironment('SABER_INK_PROBE')) {
+    return runInkProbe(await _support());
+  }
   runApp(
     const MaterialApp(
       home: Scaffold(
