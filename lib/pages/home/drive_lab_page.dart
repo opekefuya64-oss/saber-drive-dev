@@ -14,6 +14,7 @@ import 'package:saber/data/editor/editor_core_info.dart';
 import 'package:saber/main.dart' show scheduleQueuedDriveSample;
 import 'package:saber/pages/home/drive_self_check.dart';
 import 'package:saber/pages/home/drive_workspace_panel.dart';
+import 'package:saber/pages/home/note_storage_panel.dart';
 
 class DriveLabPage extends StatefulWidget {
   const new({super.key});
@@ -204,6 +205,7 @@ class _DriveLabPageState extends State<DriveLabPage> {
             ),
           const SizedBox(height: 12),
           const DriveSelfCheck(),
+          const NoteStoragePanel(),
           const SizedBox(height: 16),
           Text(
             '连接 Google Drive',
