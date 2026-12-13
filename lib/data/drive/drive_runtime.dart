@@ -9,6 +9,7 @@ import 'package:saber/components/canvas/pencil_shader.dart';
 import 'package:saber/data/drive/drive_api.dart';
 import 'package:saber/data/drive/drive_authorization.dart';
 import 'package:saber/data/drive/drive_library.dart';
+import 'package:saber/data/drive/drive_run_queue.dart';
 import 'package:saber/data/drive/drive_tree.dart';
 import 'package:saber/data/drive/drive_workspace.dart';
 import 'package:saber/data/drive/queued_drive_sample.dart';
@@ -35,13 +36,17 @@ class DriveRuntime {
   final changes = ValueNotifier(0);
   Timer? _timer;
   StreamSubscription<List<ConnectivityResult>>? _network;
-  var _stopped = false, _running = false;
+  var _stopped = false;
+  var _armGeneration = 0;
+  late final _queue = DriveRunQueue(_sync);
   String? issue;
 
   static final _auth = DriveAuthorization.instance;
   static ScheduleDrive? schedule;
   static DriveRuntime? current;
   static Future<void>? _resuming;
+  static StreamSubscription<List<ConnectivityResult>>? _reconnect;
+  static int _sessionGeneration = 0;
   bool get _active =>
       !_stopped &&
       _auth.storageIdentity == identity &&
@@ -57,11 +62,12 @@ class DriveRuntime {
     final old = current;
     if (old != null && old.identity == identity && !old._stopped) return old;
     disconnect();
+    final generation = _sessionGeneration;
     final space = personalDriveAccepted
         ? DriveWorkspace.personal(support, identity, FileManager.noteGroups)
         : DriveWorkspace.sample(support, identity);
     await space.prepare();
-    if (_auth.storageIdentity != identity) {
+    if (_auth.storageIdentity != identity || generation != _sessionGeneration) {
       throw const DriveFailure(
         DriveFailureCode.authorization,
         'Account changed',
@@ -83,6 +89,9 @@ class DriveRuntime {
   }
 
   static void disconnect() {
+    _sessionGeneration++;
+    unawaited(_reconnect?.cancel());
+    _reconnect = null;
     final old = current;
     current = null;
     FileManager.onDriveCommit = null;
@@ -92,6 +101,7 @@ class DriveRuntime {
 
   void _stop() {
     _stopped = true;
+    _queue.close();
     _timer?.cancel();
     unawaited(_network?.cancel());
   }
@@ -102,9 +112,10 @@ class DriveRuntime {
   }
 
   static Future<void> _restore() async {
+    final generation = _sessionGeneration;
     try {
       final active = await QueuedDriveSample.activeAccount();
-      if (active == null) return;
+      if (active == null || generation != _sessionGeneration) return;
       if (current case final session?
           when session.workspace.library.account == active) {
         await session.replay();
@@ -120,9 +131,24 @@ class DriveRuntime {
           await _scheduleOffline(writer);
         }
       }
+      if (generation != _sessionGeneration) return;
+      // After a cold start offline there is no account-bound session to
+      // receive network events yet. Only a previously active account can
+      // install this listener. Disconnect cancels it before signing out.
+      _reconnect ??= Connectivity().onConnectivityChanged.listen((links) {
+        if (current == null && links.any((v) => v != ConnectivityResult.none)) {
+          unawaited(resume());
+        }
+      }, onError: (_) {});
+      final links = await Connectivity().checkConnectivity();
+      if (!links.any((v) => v != ConnectivityResult.none) ||
+          generation != _sessionGeneration)
+        return;
       final restored = await _silentSession(active);
-      if (restored != null) await attach(restored.$1, restored.$2);
-    } on Exception {
+      if (restored != null && generation == _sessionGeneration) {
+        await attach(restored.$1, restored.$2);
+      }
+    } catch (_) {
       // A foreground sign-in can renew a grant. Never log auth details.
       current?._notify('authorization');
     }
@@ -331,11 +357,16 @@ class DriveRuntime {
   }
 
   Future<void> arm({bool background = true}) async {
+    final generation = ++_armGeneration;
     _timer?.cancel();
     if (!_active || !workspace.options.automatic) return;
     try {
       final due = await workspace.nextWake();
-      if (!_active || due == null || !workspace.options.automatic) return;
+      if (generation != _armGeneration ||
+          !_active ||
+          due == null ||
+          !workspace.options.automatic)
+        return;
       final delay = Duration(
         milliseconds: due - DateTime.now().millisecondsSinceEpoch,
       );
@@ -348,10 +379,11 @@ class DriveRuntime {
     }
   }
 
-  Future<void> sync({bool manual = false}) async {
-    if (_running || !_active || (!manual && !workspace.options.automatic))
-      return;
-    _running = true;
+  Future<void> sync({bool manual = false}) => _queue.request(manual: manual);
+
+  Future<void> _sync({required bool manual}) async {
+    if (!_active || (!manual && !workspace.options.automatic)) return;
+    _armGeneration++;
     _timer?.cancel();
     DriveApi? api;
     try {
@@ -375,10 +407,9 @@ class DriveRuntime {
       if (pending) await arm();
     } on DriveFailure catch (error) {
       _notify(error.code.name);
-    } on Exception {
+    } catch (_) {
       _notify('interrupted');
     } finally {
-      _running = false;
       api?.close();
     }
   }
