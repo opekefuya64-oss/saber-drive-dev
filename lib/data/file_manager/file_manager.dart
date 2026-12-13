@@ -103,11 +103,12 @@ class FileManager {
   static Future<void> init({
     String? documentsDirectory,
     bool shouldWatchRootDirectory = true,
+    bool recoverLocalGroups = true,
   }) async {
     FileManager.documentsDirectory =
         documentsDirectory ?? await getDocumentsDirectory();
 
-    if (shouldWatchRootDirectory) {
+    if (shouldWatchRootDirectory && recoverLocalGroups) {
       try {
         await noteGroups.recoverAll(
           onFolderMoved: _rebindMovedFolder,
@@ -121,8 +122,8 @@ class FileManager {
       } catch (error, stack) {
         log.severe('Unable to recover a local note group', error, stack);
       }
-      unawaited(watchRootDirectory());
     }
+    if (shouldWatchRootDirectory) unawaited(watchRootDirectory());
   }
 
   static Future<String> getDocumentsDirectory() async =>

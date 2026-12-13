@@ -106,6 +106,39 @@ void main() {
   );
 
   test(
+    'a legacy background worker must not replay a live local commit',
+    () async {
+      const path = '/writing';
+      final original = await FileManager.noteGroups.commit(path, [
+        (file: null, bytes: [1]),
+      ], expected: null);
+      final simulation = NoteFileGroupStore(
+        root,
+        afterStage: (stage) {
+          if (stage == NoteCommitStage.prepared)
+            throw StateError('pause before projection');
+        },
+      );
+      await expectLater(
+        simulation.commit(path, [
+          (file: null, bytes: [2]),
+        ], expected: original),
+        throwsStateError,
+      );
+      final projected = File('${root.path}$path.sbn2');
+      expect(await projected.readAsBytes(), [1]);
+      await FileManager.init(
+        documentsDirectory: root.path,
+        recoverLocalGroups: false,
+      );
+      expect(await projected.readAsBytes(), [1]);
+      final recovered = await FileManager.noteGroups.recoverAll();
+      expect(recovered.single.version, 2);
+      expect(await projected.readAsBytes(), [2]);
+    },
+  );
+
+  test(
     'guard normalizes separators and protects private paths at any depth',
     () {
       for (final path in [

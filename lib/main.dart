@@ -211,7 +211,9 @@ void doBackgroundSync() {
     Editor.canRasterPdf = false;
 
     await Future.wait([
-      FileManager.init(),
+      // The editor may be publishing a group on another engine. Only the
+      // foreground startup owns recovery of its private operation logs.
+      FileManager.init(recoverLocalGroups: false),
       workerManager.init(
         // Fewer isolates in debug mode to avoid slowing down hot reload
         isolatesCount: kDebugMode ? 1 : 2,
