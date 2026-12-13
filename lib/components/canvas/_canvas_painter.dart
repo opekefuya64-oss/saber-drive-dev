@@ -78,30 +78,47 @@ class CanvasPainter extends CustomPainter {
   }
 
   void _drawHighlighterStrokes(Canvas canvas, Rect canvasRect) {
-    final layerPaint = Paint()
+    late final layerPaint = Paint()
       ..blendMode = invert ? BlendMode.lighten : BlendMode.darken
       ..color = Colors.white.withAlpha(Highlighter.alpha);
-    bool needToRestoreCanvasLayer = false;
-
+    late final paths = <Path>[];
     Color? lastColor;
-    for (final stroke in strokes) {
-      if (stroke.toolId != .highlighter) continue;
+    Rect? bounds;
 
-      final color = stroke.color.withValues(alpha: 1).withInversion(invert);
-
-      if (color != lastColor) {
-        // new layer for each color
-        if (needToRestoreCanvasLayer) canvas.restore();
-        canvas.saveLayer(canvasRect, layerPaint);
-
-        needToRestoreCanvasLayer = true;
-        lastColor = color;
+    // Merge overlapping marks of one color before applying opacity.
+    // Preserve the original layer for paths near or across page edges.
+    void drawGroup(Color color) {
+      final padding = 2 / currentScale.clamp(.01, 1);
+      final region = bounds!.inflate(padding);
+      final interior =
+          canvasRect.contains(region.topLeft) &&
+          canvasRect.contains(region.bottomRight);
+      if (interior) {
+        canvas.save();
+        canvas.clipRect(region, doAntiAlias: false);
       }
-
-      canvas.drawPath(_selectPath(stroke), Paint()..color = color);
+      canvas.saveLayer(interior ? region : canvasRect, layerPaint);
+      final ink = Paint()..color = color;
+      for (final path in paths) {
+        canvas.drawPath(path, ink);
+      }
+      canvas.restore();
+      if (interior) canvas.restore();
+      paths.clear();
+      bounds = null;
     }
 
-    if (needToRestoreCanvasLayer) canvas.restore();
+    for (final stroke in strokes) {
+      if (stroke.toolId != .highlighter) continue;
+      final color = stroke.color.withValues(alpha: 1).withInversion(invert);
+      if (lastColor != null && color != lastColor) drawGroup(lastColor);
+      final path = _selectPath(stroke);
+      final box = path.getBounds();
+      bounds = bounds?.expandToInclude(box) ?? box;
+      paths.add(path);
+      lastColor = color;
+    }
+    if (lastColor != null) drawGroup(lastColor);
   }
 
   void _drawNonHighlighterStrokes(Canvas canvas) {
