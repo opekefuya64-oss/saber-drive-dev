@@ -3,6 +3,7 @@ import 'dart:isolate';
 
 import 'package:archive/archive_io.dart';
 import 'package:saber/data/note_storage/note_file_group_store.dart';
+import 'package:saber/data/note_storage/note_source_limits.dart';
 
 /// .sba remains ordinary ZIP. Store PDF/image attachments without recompression
 /// so the encoder writes them in bounded chunks. The archive is reproducible
@@ -12,6 +13,7 @@ Future<void> writeSnapshotSba(
   NoteSnapshot snapshot,
   File destination,
 ) async {
+  checkSourceMembers(snapshot.members);
   await files.verify(snapshot);
   final inputs = [
     for (var i = 0; i < snapshot.members.length; i++)
@@ -26,11 +28,8 @@ Future<void> writeSnapshotSba(
       for (final (i, path) in inputs.indexed) {
         final stream = InputFileStream(path);
         try {
-          final member = ArchiveFile.stream(
-            i == 0 ? 'main.sbn2' : 'main.sbn2.${i - 1}',
-            stream,
-          );
-          if (i != 0 || stream.length > 1024 * 1024) {
+          final member = ArchiveFile.stream(sourceMemberName(i), stream);
+          if (i != 0 || stream.length > maxCompressedBodyBytes) {
             member.compression = CompressionType.none;
           }
           encoder.add(member);
@@ -42,5 +41,6 @@ Future<void> writeSnapshotSba(
     } finally {
       output.closeSync();
     }
+    checkSourceLength(File(outputPath).lengthSync());
   });
 }

@@ -7,6 +7,10 @@ import 'package:archive/archive_io.dart'
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import 'package:saber/data/note_storage/note_file_group_store.dart';
+import 'package:saber/data/note_storage/note_source_limits.dart';
+
+export 'package:saber/data/note_storage/note_source_limits.dart'
+    show maxSourceBytes;
 
 /// Restore only the format emitted by writeSnapshotSba. No entry name is
 /// used for a filesystem write, and the generic ZIP extractor never runs.
@@ -21,8 +25,6 @@ Future<List<File>> readSnapshotSba(
   return Isolate.run(() => _unpack(zipPath, root, expectedDigest));
 }
 
-const maxSourceBytes = 2 * 1024 * 1024 * 1024;
-const _maxBodyBytes = 128 * 1024 * 1024;
 const _invalid = FormatException('Invalid or unsupported Saber archive');
 
 Future<List<File>> _unpack(
@@ -36,13 +38,13 @@ Future<List<File>> _unpack(
     // Bound the parser's own allocations before ZipDirectory reads entries.
     // InputFileStream.length is the *remaining* length, not the file size.
     final length = input.length;
-    if (length < 22 || length > maxSourceBytes) throw _invalid;
+    checkSourceLength(length);
     input.setPosition(length - 22);
     if (input.readUint32() != ZipDirectory.eocdSignature ||
         input.readUint32() != 0)
       throw _invalid;
     final count = input.readUint16();
-    if (count < 1 || count > 8192 || count != input.readUint16())
+    if (count < 1 || count > maxSourceMembers || count != input.readUint16())
       throw _invalid;
     final directorySize = input.readUint32();
     final offset = input.readUint32();
@@ -57,7 +59,7 @@ Future<List<File>> _unpack(
     if (directory.numberOfThisDisk != 0 ||
         directory.diskWithTheStartOfTheCentralDirectory != 0 ||
         headers.isEmpty ||
-        headers.length > 8192 ||
+        headers.length > maxSourceMembers ||
         headers.length != directory.totalCentralDirectoryEntries ||
         headers.length != directory.totalCentralDirectoryEntriesOnThisDisk ||
         directory.centralDirectorySize != directorySize ||
@@ -97,7 +99,7 @@ Future<List<File>> _unpack(
           size <= 0 ||
           size > maxSourceBytes ||
           total > maxSourceBytes ||
-          (number == 0 && size > _maxBodyBytes) ||
+          (number == 0 && size > maxSourceBodyBytes) ||
           (entry.compressionMethod == 0 && entry.compressedSize != size))
         throw _invalid;
       sorted[number] = entry;

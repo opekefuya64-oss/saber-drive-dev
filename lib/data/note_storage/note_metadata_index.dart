@@ -435,16 +435,22 @@ class NoteMetadataIndex {
   ) {
     final delayMs = delay.inMilliseconds;
     final maximum = max(maxDebounce.inMilliseconds, delayMs * 3);
+    const corrected =
+        "jobs.last_error='local_format' AND jobs.active IS NULL "
+        'AND jobs.lease IS NULL AND excluded.wanted>jobs.wanted';
     _db.execute(
       '''
       INSERT INTO jobs(account,library,note_id,output,wanted,wanted_snapshot,first_requested,due,delay_ms)
       VALUES(?,?,?,?,?,?,?,?,?)
       ON CONFLICT(account,library,note_id,output) DO UPDATE SET
         wanted=excluded.wanted,wanted_snapshot=excluded.wanted_snapshot,
+        conflict=CASE WHEN $corrected THEN 0 ELSE jobs.conflict END,
+        last_error=CASE WHEN $corrected THEN NULL ELSE jobs.last_error END,
         delay_ms=excluded.delay_ms,
-        first_requested=CASE WHEN jobs.active_snapshot=jobs.wanted_snapshot
+        first_requested=CASE WHEN jobs.active_snapshot=jobs.wanted_snapshot OR ($corrected)
           THEN excluded.first_requested ELSE jobs.first_requested END,
-        due=CASE WHEN jobs.active IS NOT NULL THEN jobs.due
+        due=CASE WHEN $corrected THEN excluded.due
+          WHEN jobs.active IS NOT NULL THEN jobs.due
           ELSE MIN(excluded.due,jobs.first_requested+?) END
       WHERE excluded.wanted>jobs.wanted OR
         (excluded.wanted=jobs.wanted AND excluded.wanted_snapshot<>jobs.wanted_snapshot)
@@ -519,6 +525,35 @@ class NoteMetadataIndex {
               .single['due']
           as int?;
 
+  static bool isUnsentDraft(Map<String, dynamic> state) =>
+      state['draft'] == true &&
+      state.keys.every(const {'id', 'parent', 'draft'}.contains);
+
+  /// Block this malformed local version. No session, prepared file, or
+  /// remote mutation may be discarded. Only a later commit may try again.
+  bool rejectInvalidDraft(SyncClaim claim, int now) => _transaction(() {
+    final job = _leased(claim, now);
+    if (job == null) return false;
+    final state = jsonDecode(
+      job['checkpoint'] as String? ?? '{}',
+    ) as Map<String, dynamic>;
+    if (!isUnsentDraft(state)) return false;
+    state.remove('parent');
+    // A newer save may have arrived during the attachment check itself.
+    // Preserve an allocated id and the newer version's debounce in that case.
+    _db.execute(
+      '''
+      UPDATE jobs SET conflict=(wanted=active),
+        last_error=CASE WHEN wanted=active THEN 'local_format' ELSE NULL END,
+        active=NULL,active_snapshot=NULL,operation=NULL,lease=NULL,
+        lease_until=NULL,attempts=0,checkpoint=?,due=first_requested+delay_ms
+      WHERE $_jobKey
+      ''',
+      [jsonEncode(state), ..._key(claim.key)],
+    );
+    return true;
+  });
+
   /// Only the publisher can declare an unsent draft. A live/expired lease,
   /// a legacy checkpoint or any unknown field keeps its original operation.
   /// The caller holds BEGIN IMMEDIATE across selection and reassignment.
@@ -532,10 +567,7 @@ class NoteMetadataIndex {
     final state = jsonDecode(
       job['checkpoint'] as String? ?? '{}',
     ) as Map<String, dynamic>;
-    if (state['draft'] != true ||
-        !state.keys.every(const {'id', 'parent', 'draft'}.contains)) {
-      return false;
-    }
+    if (!isUnsentDraft(state)) return false;
     // Carry forward the preallocated ID. The new snapshot may have moved,
     // so the publisher must resolve its parent and validate the base again.
     state.remove('parent');

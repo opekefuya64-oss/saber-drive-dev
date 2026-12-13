@@ -16,6 +16,11 @@ class LostNoteSyncLease implements Exception {
   const new();
 }
 
+/// Only applies before the first remote mutation, without a staged file.
+class InvalidLocalDraft implements Exception {
+  const new();
+}
+
 /// Both a foreground timer and a background entry point use this runner.
 /// This service holds no queue in memory. The database supplies the next wake
 /// and fences every resumed upload with a lease specific to that attempt.
@@ -119,6 +124,10 @@ class NoteSyncCoordinator {
             error: failure.code.name,
             retryAfter: failure.retryAfter,
           );
+        } on InvalidLocalDraft {
+          if (!index.rejectInvalidDraft(claim, clock())) {
+            index.fail(claim, clock(), conflict: true, error: 'format');
+          }
         } on FormatException {
           index.fail(claim, clock(), conflict: true, error: 'format');
         } on Exception {

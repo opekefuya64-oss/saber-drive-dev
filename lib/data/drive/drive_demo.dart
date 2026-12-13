@@ -265,8 +265,7 @@ abstract final class DriveDemo {
         expectedDigest: original.digest,
       );
       final document = await SnapshotDocument.read(parts);
-      await document.validateEditorPages();
-      await document.validateAssets();
+      await document.validateForRestore();
       final installed = await reader.installRestore(
         path: path,
         storeId: const Uuid().v4(),

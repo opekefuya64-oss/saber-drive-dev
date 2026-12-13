@@ -191,8 +191,7 @@ class DriveRestore {
       await afterStep?.call(.unpacked);
       renew();
       final document = await SnapshotDocument.read(members);
-      await document.validateEditorPages();
-      await document.validateAssets();
+      await document.validateForRestore();
       await afterStep?.call(.verify);
       renew();
       await current();

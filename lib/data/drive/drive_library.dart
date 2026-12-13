@@ -137,7 +137,10 @@ class DriveLibrary {
           final changed =
               row['source_issue'] != null ||
               row['pdf_issue'] != null ||
-              tasks.any((job) => job['conflict'] == 1);
+              tasks.any(
+                (job) =>
+                    job['conflict'] == 1 && job['last_error'] != 'local_format',
+              );
           final error = changed
               ? 'conflict'
               : restoring?['last_error'] as String? ??

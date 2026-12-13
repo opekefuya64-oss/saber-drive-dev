@@ -5,9 +5,11 @@ import 'dart:ui' as ui;
 
 import 'package:bson/bson.dart';
 import 'package:flutter_svg/flutter_svg.dart' show vg, SvgFileLoader;
+import 'package:pdfium_dart/pdfium_dart.dart' show FPDF_ERR_FORMAT;
 import 'package:pdfrx/pdfrx.dart';
 import 'package:saber/data/editor/editor_core_info.dart';
 import 'package:saber/data/note_storage/note_file_group_store.dart';
+import 'package:saber/data/note_storage/note_source_limits.dart';
 
 /// Reader shared by silent export and restore. Only externally stored v19
 /// assets are accepted. A bad reference must never fall back to an unrelated
@@ -39,7 +41,7 @@ class SnapshotDocument {
   factory _decode(List<String> paths) {
     final body = File(paths.first);
     final size = body.lengthSync();
-    if (size < 5 || size > 128 * 1024 * 1024) {
+    if (size < 5 || size > maxSourceBodyBytes) {
       throw const FormatException('Invalid note length');
     }
     final bytes = body.readAsBytesSync();
@@ -120,8 +122,14 @@ class SnapshotDocument {
     }
   }
 
-  /// Open each distinct backing asset once during restore. Validate every
-  /// referenced PDF page and image header before publishing a local note.
+  /// Apply the same semantic checks before replacing a cloud source and
+  /// before installing it on a new device. File hashes alone are insufficient.
+  Future<void> validateForRestore() async {
+    await validateEditorPages();
+    await validateAssets();
+  }
+
+  /// Open each distinct backing asset once and validate every reference.
   Future<void> validateAssets() async {
     final checked = <int, String>{};
     final pageCounts = <int, int>{};
@@ -145,10 +153,19 @@ class SnapshotDocument {
               );
               // PDFium can report page count without eagerly measuring every
               // page of a 300-page scanned handout during recovery.
-              final doc = await PdfDocument.openFile(
-                path,
-                useProgressiveLoading: true,
-              );
+              final PdfDocument doc;
+              try {
+                doc = await PdfDocument.openFile(
+                  path,
+                  useProgressiveLoading: true,
+                );
+              } on PdfPasswordException {
+                throw const FormatException('Locked PDF attachment');
+              } on PdfException catch (e) {
+                // Keep I/O and runtime failures retryable.
+                if (e.errorCode != FPDF_ERR_FORMAT) rethrow;
+                throw const FormatException('Invalid PDF attachment');
+              }
               try {
                 pageCounts[n] = doc.pages.length;
               } finally {

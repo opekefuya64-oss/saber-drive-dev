@@ -8,6 +8,7 @@ import 'package:saber/data/drive_pdf/silent_pdf_export.dart';
 import 'package:saber/data/note_storage/note_file_group_store.dart';
 import 'package:saber/data/note_storage/note_metadata_index.dart';
 import 'package:saber/data/note_storage/note_source_archive.dart';
+import 'package:saber/data/note_storage/note_source_limits.dart';
 import 'package:saber/data/note_storage/note_sync_coordinator.dart';
 import 'package:saber/data/note_storage/snapshot_document.dart';
 
@@ -136,7 +137,29 @@ class _Publication {
     persist();
     // Reclaim before network I/O, even if the next request will fail.
     await _clearPreparation();
-    await owner.store.verify(claim.snapshot);
+    // A complete BSON/attachment group can still point at a nonexistent PDF
+    // page. Check before any remote mutation, also on an upgraded checkpoint.
+    try {
+      if (output == .source) {
+        checkSourceMembers(claim.snapshot.members);
+        if (state['size'] case final int size) checkSourceLength(size);
+      }
+      final document = await SnapshotDocument.open(owner.store, claim.snapshot);
+      if (output == .source) {
+        await document.validateForRestore();
+      } else {
+        await document.validateAssets();
+      }
+    } on FormatException {
+      if (NoteMetadataIndex.isUnsentDraft(state) && !staged.existsSync()) {
+        persist();
+        throw const InvalidLocalDraft();
+      }
+      // An earlier operation may already own remote bytes. Quarantine it
+      // with the original checkpoint, even if a later edit is valid.
+      rethrow;
+    }
+    persist();
     final tree = DriveTree(
       api: api,
       index: index,
@@ -447,8 +470,6 @@ class _Publication {
     final temp = File(p.join(scratch.path, 'prepared'));
     try {
       if (output == .source) {
-        final doc = await SnapshotDocument.open(owner.store, claim.snapshot);
-        await doc.validateEditorPages();
         await writeSnapshotSba(owner.store, claim.snapshot, temp);
       } else {
         await SilentPdfExport.write(
