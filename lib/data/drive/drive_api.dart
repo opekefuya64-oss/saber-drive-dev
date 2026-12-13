@@ -7,6 +7,8 @@ import 'dart:math';
 import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/io_client.dart';
+import 'package:path/path.dart' as p;
+import 'package:saber/data/drive/drive_file_path.dart';
 import 'package:saber_file_digest/saber_file_digest.dart';
 
 const driveScope = 'https://www.googleapis.com/auth/drive.file';
@@ -623,8 +625,9 @@ class DriveApi {
     }
     int received = 0;
     // A dedicated directory makes concurrent temporary names independent.
-    final scratch = await destination.parent.createTemp('.drive-download-');
-    final part = File('${scratch.path}/media');
+    final scratch = await driveScratch(destination.parent.path)
+        .createTemp('.drive-download-');
+    final part = File(p.join(scratch.path, 'media'));
     try {
       final response = await _send(
         operation,

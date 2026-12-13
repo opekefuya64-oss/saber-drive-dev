@@ -9,6 +9,11 @@ class PdfDocumentCache {
   var _requests = 0;
   var _closing = false;
   bool get isDisposed => _closing;
+  final _released = Completer<void>();
+
+  /// Windows retains native file locks until PDFium finishes closing.
+  /// Callers that will move or delete an import can wait for that boundary.
+  Future<void> get released => _released.future;
 
   /// An import needs the size of every page before constructing the notebook.
   /// A restored canvas only needs the visible page, indexed from zero.
@@ -69,6 +74,7 @@ class PdfDocumentCache {
   }
 
   void dispose() {
+    if (_closing) return;
     _closing = true;
     if (_requests == 0) _releaseDocuments();
   }
@@ -76,9 +82,14 @@ class PdfDocumentCache {
   void _releaseDocuments() {
     // Only successfully opened documents remain. Do not close native handles
     // while an import or an individual page measurement is still in flight.
-    for (final document in _cache.values) {
-      unawaited(document.then((d) => d.dispose()));
-    }
+    final documents = _cache.values.toList();
     _cache.clear();
+    _released.complete(_closeAll(documents));
+  }
+
+  Future<void> _closeAll(List<Future<PdfDocument>> documents) async {
+    await Future.wait([
+      for (final document in documents) document.then((d) => d.dispose()),
+    ]);
   }
 }

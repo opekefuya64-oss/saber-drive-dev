@@ -74,7 +74,14 @@ class DriveWorkspace {
       ),
       space = DriveSpace.sample {
     store = NoteFileGroupStore(
-      Directory(p.join(base.path, reader ? 'restore-device' : 'generated')),
+      Directory(
+        p.join(
+          base.path,
+          Platform.isWindows
+              ? (reader ? 'r' : 'w')
+              : (reader ? 'restore-device' : 'generated'),
+        ),
+      ),
     );
   }
 
@@ -114,8 +121,14 @@ class DriveWorkspace {
   final bool reader;
   late final NoteFileGroupStore store;
 
-  Directory get base =>
-      Directory(p.join(support.path, 'libraries', library.account, space.key));
+  // New Windows test libraries use a shallower path for room under MAX_PATH.
+  // Keep the complete account hash, separate reader/writer roots, and
+  // existing layouts on every other platform.
+  Directory get base => Platform.isWindows && space == DriveSpace.sample
+      ? Directory(p.join(support.path, 's', library.account))
+      : Directory(
+          p.join(support.path, 'libraries', library.account, space.key),
+        );
   File get database => noteIndexFile(store);
   File get _config => File(p.join(base.path, 'options.json'));
   File get _active => File(p.join(support.path, 'active-test-account'));

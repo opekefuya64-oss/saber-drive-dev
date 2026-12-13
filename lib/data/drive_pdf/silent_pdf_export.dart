@@ -6,6 +6,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/painting.dart';
 import 'package:flutter_svg/flutter_svg.dart' show vg;
+import 'package:path/path.dart' as p;
 import 'package:pdfrx/pdfrx.dart';
 import 'package:saber/components/canvas/image/editor_image.dart';
 import 'package:saber/data/drive_pdf/pdfium_writer.dart';
@@ -38,7 +39,7 @@ abstract final class SilentPdfExport {
       if (destination.existsSync()) throw StateError('PDF already exists');
       await destination.parent.create(recursive: true);
       final temp = await destination.parent.createTemp('.export-');
-      final staged = File('${temp.path}/render.part');
+      final staged = File(p.join(temp.path, 'render.part'));
       try {
         void check() {
           if (cancelled?.call() ?? false) throw const PdfExportCancelled();

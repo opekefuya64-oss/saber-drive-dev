@@ -3,6 +3,7 @@ import 'dart:math';
 
 import 'package:path/path.dart' as p;
 import 'package:saber/data/drive/drive_api.dart';
+import 'package:saber/data/drive/drive_file_path.dart';
 import 'package:saber/data/drive/drive_tree.dart';
 import 'package:saber/data/drive_pdf/silent_pdf_export.dart';
 import 'package:saber/data/note_storage/note_file_group_store.dart';
@@ -390,9 +391,11 @@ class _Publication {
     if (lease is! String || !_uuid.hasMatch(lease)) {
       throw changedDriveItem;
     }
-    return Directory(
-      p.join(staged.parent.path, 'prepare-${claim.operationId}-$lease'),
+    final path = p.join(
+      staged.parent.path,
+      'prepare-${claim.operationId}-$lease',
     );
+    return driveScratch(path);
   }
 
   /// A crash can leave a nearly complete archive or PDF. The durable lease

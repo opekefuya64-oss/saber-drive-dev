@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 import 'package:saber/data/note_storage/note_file_group_store.dart';
 import 'package:saber/data/note_storage/note_storage_usage.dart';
 
@@ -34,7 +35,7 @@ void main() {
       final file = File('${root.path}/${entry.key}');
       await file.parent.create(recursive: true);
       await file.writeAsBytes(List.filled(entry.value, 41));
-      times[file.path] = file.lastModifiedSync();
+      times[p.normalize(file.path)] = file.lastModifiedSync();
     }
     final result = await NoteStorageUsage.measure(root);
     expect(result.notes, 2);
@@ -49,7 +50,8 @@ void main() {
     expect(result.skipped, 0);
     final actual = <String, DateTime>{};
     await for (final file in root.list(recursive: true)) {
-      if (file is File) actual[file.path] = file.lastModifiedSync();
+      if (file is File)
+        actual[p.normalize(file.path)] = file.lastModifiedSync();
     }
     expect(actual, times);
   });

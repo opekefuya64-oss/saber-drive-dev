@@ -38,11 +38,18 @@ void main() {
   });
   tearDown(() => root.delete(recursive: true));
 
+  void release(EditorCoreInfo book) {
+    addTearDown(() async {
+      book.dispose();
+      await book.assetCache.pdfDocumentCache.released;
+    });
+  }
+
   _Import editor() {
     final book = EditorCoreInfo(filePath: '/book')..pages.add(EditorPage());
     final e = _Import()..coreInfo = book;
     addTearDown(e.filenameTextEditingController.dispose);
-    addTearDown(book.dispose);
+    release(book);
     return e;
   }
 
@@ -86,7 +93,7 @@ void main() {
     'a restored note beginning on PDF page four completes its first load',
     () async {
       final book = makeCourse(source, [3, 0, 0, 1, null, 2, 3]);
-      addTearDown(book.dispose);
+      release(book);
       final first = book.pages.first.backgroundImage! as PdfEditorImage;
       final same = book.pages[6].backgroundImage! as PdfEditorImage;
       await Future.wait([first.firstLoad(), same.firstLoad()])
@@ -189,7 +196,7 @@ void main() {
     'legacy ink stays in its old frame without changing measured pages',
     () async {
       final book = makeCourse(source, [3, 0, 1]);
-      addTearDown(book.dispose);
+      release(book);
       final doc = await book.assetCache.pdfDocumentCache.load(source.path);
       final page = book.pages.lastWhere((p) => p.backgroundImage != null);
       final image = page.backgroundImage! as PdfEditorImage;
