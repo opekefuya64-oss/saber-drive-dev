@@ -8,6 +8,10 @@ import 'package:saber/data/drive/drive_api.dart';
 
 part 'drive_commit_probe.dart';
 
+enum _SampleAction { create, update, pause, resume }
+
+typedef _SampleStep = ({DriveFile? file, int? offset});
+
 /// Durable state for the deliberately isolated, single-writer Phase 1 lab.
 class DriveLab {
   new({
@@ -160,23 +164,68 @@ class DriveLab {
     if (file.trashed ||
         file.name != _sampleName ||
         file.mimeType != 'application/octet-stream' ||
-        !file.parents.contains(parent) ||
+        file.parents.singleOrNull != parent ||
         file.properties['saberPhase1'] != 'sample') {
       throw _changed;
     }
   }
 
   /// Calling either test action resumes an operation already in the journal.
-  Future<DriveFile> upload({required bool update}) => _exclusive((state) async {
-    final parent = await _initialize(state);
+  Future<DriveFile> upload({required bool update}) async =>
+      (await _transfer(update ? .update : .create)).file!;
+
+  /// Make the interruption reproducible even on a fast connection. Only an
+  /// existing, previously verified synthetic sample can be updated here.
+  Future<({int received, int total})> pauseSampleUpdate() async {
+    final step = await _transfer(.pause);
+    if (step.file != null || step.offset == null) {
+      throw const DriveFailure(
+        DriveFailureCode.protocol,
+        'No partial upload observed',
+      );
+    }
+    return (received: step.offset!, total: _sampleSize);
+  }
+
+  /// null means a prior commit was confirmed without sending more bytes.
+  /// Zero means the media restarted. Only a positive server offset provides
+  /// evidence of a partial upload on this particular attempt.
+  Future<({DriveFile file, int? resumedAt})> resumeSampleUpdate() async {
+    final step = await _transfer(.resume);
+    return (file: step.file!, resumedAt: step.offset);
+  }
+
+  Future<_SampleStep> _transfer(_SampleAction action) => _exclusive((
+    state,
+  ) async {
     final saved = state['sample'] as Map<String, dynamic>?;
     final version = saved?['version'] as String?;
-    if (saved?['pending'] == null && update && version == null) {
+    var pending = saved?['pending'] as Map<String, dynamic>?;
+    if (action == .resume && pending?['pauseTrial'] != true) {
+      throw const DriveFailure(
+        DriveFailureCode.storage,
+        'No paused sample for this account',
+      );
+    }
+    if (action == .pause && pending != null) {
+      throw const DriveFailure(
+        DriveFailureCode.storage,
+        'Finish the pending sample first',
+      );
+    }
+    if (action == .pause && _api.chunkSize >= _sampleSize) {
+      throw const DriveFailure(
+        DriveFailureCode.protocol,
+        'Sample must span multiple chunks',
+      );
+    }
+    if (pending == null && action != .create && version == null) {
       throw const DriveFailure(
         DriveFailureCode.storage,
         'Upload a sample first',
       );
     }
+    final parent = await _initialize(state);
     final id = (saved?['id'] as String?) ?? await _api.reserveId();
     if (saved == null) {
       final candidates = await _api.findTestEntries(parent, 'sample');
@@ -184,17 +233,49 @@ class DriveLab {
     }
     var remote = await _api.metadata(id);
     if (remote != null) _validateSample(remote, parent);
-    var pending = saved?['pending'] as Map<String, dynamic>?;
+    void checkBase(DriveFile? current) {
+      if (current?.version != version) throw _changed;
+      if (current == null) return;
+      if (current.size != _sampleSize ||
+          (saved?['sha256'] != null &&
+              current.sha256Checksum != null &&
+              current.sha256Checksum != saved?['sha256']) ||
+          (saved?['md5'] != null &&
+              current.md5Checksum != null &&
+              current.md5Checksum != saved?['md5']) ||
+          (current.sha256Checksum == null && current.md5Checksum == null)) {
+        throw _changed;
+      }
+    }
+
+    int? resumedAt;
+    _SampleStep completed(DriveFile file) => (file: file, offset: resumedAt);
     if (pending == null) {
-      if (remote?.version != version) throw _changed;
-      if (!update && remote != null) return remote;
-      pending = {'operation': _operationId()};
-      state['sample'] = {'id': id, 'version': version, 'pending': pending};
+      checkBase(remote);
+      if (action == .create && remote != null) return completed(remote);
+      pending = {
+        'operation': _operationId(),
+        'finalSent': false,
+        if (action == .pause) 'pauseTrial': true,
+      };
+      state['sample'] = {
+        ...?saved,
+        'id': id,
+        'version': version,
+        'pending': pending,
+      };
       await _save(state);
     }
     final operation = pending['operation'] as String;
     await _writeSample(operation);
     final expected = await DriveFingerprint.ofFile(_sample.path);
+    if (pending['payload'] != null &&
+        pending['payload'] != expected.sha256Hex) {
+      throw const DriveFailure(
+        DriveFailureCode.integrity,
+        'Sample changed while paused',
+      );
+    }
 
     Future<DriveFile?> reconcile() async {
       final current = await _api.metadata(id);
@@ -211,19 +292,20 @@ class DriveLab {
             'id': id,
             'version': current.version,
             'sha256': expected.sha256Hex,
+            'md5': expected.md5Hex,
           };
           await _save(state);
           await _sample.delete();
           return current;
         }
       }
-      if (current?.version != version) throw _changed;
+      checkBase(current);
       remote = current;
       return null;
     }
 
     final alreadyCommitted = await reconcile();
-    if (alreadyCommitted != null) return alreadyCommitted;
+    if (alreadyCommitted != null) return completed(alreadyCommitted);
 
     for (var recovery = 0; recovery < 4; recovery++) {
       final savedSession = pending['session'] as String?;
@@ -240,6 +322,7 @@ class DriveLab {
               )
             : DriveApi.uploadSession(savedSession);
         if (savedSession == null) {
+          pending['payload'] = expected.sha256Hex;
           pending['session'] = session.toString();
           await _save(state);
         }
@@ -247,13 +330,14 @@ class DriveLab {
         var offset = savedSession == null
             ? 0
             : await _api.uploadPart(session, expected.size);
+        resumedAt ??= offset;
         while (offset != null) {
           final start = offset;
           final end = min(start + _api.chunkSize, expected.size);
           if (end == expected.size) {
             // A preflight narrows conflicts; it cannot fence the final commit.
             final committed = await reconcile();
-            if (committed != null) return committed;
+            if (committed != null) return completed(committed);
           }
           final input = await _sample.open();
           late final Uint8List bytes;
@@ -269,6 +353,10 @@ class DriveLab {
               'Sample truncated',
             );
           }
+          if (end == expected.size && pending['finalSent'] != true) {
+            pending['finalSent'] = true;
+            await _save(state);
+          }
           offset = await _api.uploadPart(
             session,
             expected.size,
@@ -281,10 +369,13 @@ class DriveLab {
               'Upload offset needs recovery',
             );
           }
+          if (action == .pause && offset != null) {
+            return (file: null, offset: offset);
+          }
         }
 
         final committed = await reconcile();
-        if (committed != null) return committed;
+        if (committed != null) return completed(committed);
         throw const DriveFailure(
           DriveFailureCode.network,
           'Upload acknowledged but metadata unavailable',
@@ -298,10 +389,14 @@ class DriveLab {
           rethrow;
         }
         final committed = await reconcile();
-        if (committed != null) return committed;
+        if (committed != null) return completed(committed);
         if (error.status == 412 || recovery == 3) rethrow;
         if (error.status == 404 || error.status == 410) {
+          // A missing session does not disprove a delayed final PUT. Legacy
+          // journals do not carry this marker and must also fail closed.
+          if (pending['finalSent'] != false) throw _changed;
           pending.remove('session');
+          resumedAt = 0;
           await _save(state);
         }
       }

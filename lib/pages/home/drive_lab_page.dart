@@ -123,11 +123,15 @@ class _DriveLabPageState extends State<DriveLabPage> {
       final api = _api;
       if (queued == null || api == null) return;
       try {
-        if (await queued.pump(api)) _requestSourceWake();
+        if (await queued.pump(api) && mounted && identical(api, _api)) {
+          _requestSourceWake();
+        }
       } on DriveFailure catch (error) {
+        if (!mounted || !identical(api, _api)) return;
         _record('Queued source: $error');
         if (error.code == .network) _requestSourceWake();
       } on Exception {
+        if (!mounted || !identical(api, _api)) return;
         _record('Queued source could not run');
       }
     });
@@ -262,6 +266,7 @@ class _DriveLabPageState extends State<DriveLabPage> {
               OutlinedButton(
                 onPressed: ready && account == null
                     ? () => _run('Google login', () async {
+                        _logs.clear();
                         final id = _clientId.text.trim();
                         DriveAuthorization.validateClientId(id);
                         await _clientIdFile.writeAsString(id, flush: true);
@@ -284,6 +289,11 @@ class _DriveLabPageState extends State<DriveLabPage> {
               OutlinedButton(
                 onPressed: ready && account != null
                     ? () => _run('Sign out', () async {
+                        _logs.clear();
+                        _sourceWake?.cancel();
+                        _api?.close();
+                        _api = null;
+                        _access = false;
                         DriveRuntime.disconnect();
                         final id = _authorization.storageIdentity;
                         try {
@@ -327,6 +337,30 @@ class _DriveLabPageState extends State<DriveLabPage> {
                     _record('Downloaded size and checksum verified');
                   }),
                   child: const Text('Download and verify'),
+                ),
+                OutlinedButton(
+                  onPressed: () => _run('样本暂停检查', () async {
+                    final step = await lab.pauseSampleUpdate();
+                    _record(
+                      '服务端已收 ${step.received} / ${step.total} 字节。'
+                      '已暂停，可退出重开后点“续传并下载校验”。',
+                    );
+                  }),
+                  child: const Text('分块更新样本并暂停'),
+                ),
+                OutlinedButton(
+                  onPressed: () => _run('样本续传检查', () async {
+                    final step = await lab.resumeSampleUpdate();
+                    _file(step.file);
+                    _record(switch (step.resumedAt) {
+                      null => '已核对上次提交，无需重新发送。',
+                      0 => '从第 0 字节重传。本次未验证断点续传。',
+                      final offset => '服务端确认从第 $offset 字节继续传输。',
+                    });
+                    await lab.verify();
+                    _record('已下载，样本长度和摘要一致。');
+                  }),
+                  child: const Text('续传并下载校验'),
                 ),
                 OutlinedButton(
                   onPressed: () => _run(

@@ -136,6 +136,158 @@ void main() {
   });
 
   test(
+    'manual pause only updates an existing sample and persists across restart',
+    () async {
+      await expectLater(lab.pauseSampleUpdate(), throwsA(isA<DriveFailure>()));
+      await expectLater(lab.resumeSampleUpdate(), throwsA(isA<DriveFailure>()));
+      expect(server.files, isEmpty);
+      final first = await lab.upload(update: false);
+      final pause = await lab.pauseSampleUpdate();
+      expect(pause.received, 1024 * 1024);
+      expect(pause.total, first.size);
+      expect(server.commits, 1);
+      expect(server.sessions, hasLength(2));
+      await expectLater(lab.pauseSampleUpdate(), throwsA(isA<DriveFailure>()));
+      await expectLater(
+        client('second').resumeSampleUpdate(),
+        throwsA(isA<DriveFailure>()),
+      );
+      expect(server.reserved, 5);
+      server.offline = true;
+      await expectLater(
+        client('first').resumeSampleUpdate(),
+        throwsA(isA<DriveFailure>()),
+      );
+      server.offline = false;
+      final after = await client('first').resumeSampleUpdate();
+      expect(after.file.id, first.id);
+      expect(after.file.version, '2');
+      expect(after.resumedAt, pause.received);
+      expect(server.statusQueries, 1);
+      expect(server.sessions, hasLength(2));
+      expect(server.commits, 2);
+      expect((await lab.verify()).sha256Checksum, after.file.sha256Checksum);
+      await expectLater(lab.resumeSampleUpdate(), throwsA(isA<DriveFailure>()));
+      expect(server.commits, 2);
+    },
+  );
+
+  test(
+    'manual resume trusts the current server range instead of old progress',
+    () async {
+      final first = await lab.upload(update: false);
+      await lab.pauseSampleUpdate();
+      server.sessions.values.last.bytes.length = 512 * 1024;
+      final after = await client('first').resumeSampleUpdate();
+      expect(after.file.id, first.id);
+      expect(after.resumedAt, 512 * 1024);
+      expect(server.offsets.skip(4), [512 * 1024, 1536 * 1024]);
+      expect((await lab.verify()).sha256Checksum, after.file.sha256Checksum);
+    },
+  );
+
+  test(
+    'confirmed after a missing final response never claims a resumed upload',
+    () async {
+      final first = await lab.upload(update: false);
+      await lab.pauseSampleUpdate();
+      server.offlineAtCommit = true;
+      await expectLater(lab.resumeSampleUpdate(), throwsA(isA<DriveFailure>()));
+      expect(server.commits, 2);
+      server.offline = false;
+      final after = await client('first').resumeSampleUpdate();
+      expect(after.resumedAt, isNull);
+      expect(after.file.id, first.id);
+      expect((await lab.verify()).version, '2');
+      expect(server.sessions, hasLength(2));
+      expect(server.commits, 2);
+    },
+  );
+
+  test('an expired partial trial reports a full restart at zero', () async {
+    final first = await lab.upload(update: false);
+    await lab.pauseSampleUpdate();
+    server.sessions.values.last.expired = true;
+    final after = await client('first').resumeSampleUpdate();
+    expect(after.file.id, first.id);
+    expect(after.resumedAt, 0);
+    expect(server.sessions, hasLength(3));
+    expect(server.offsets.skip(4), [0, 1024 * 1024, 2048 * 1024]);
+    expect((await lab.verify()).version, '2');
+  });
+
+  test('a foreign edit during the pause leaves both versions alone', () async {
+    final first = await lab.upload(update: false);
+    await lab.pauseSampleUpdate();
+    final remote = server.files[first.id]!;
+    remote.version++;
+    remote.bytes = [23, 41];
+    await expectLater(
+      client('first').resumeSampleUpdate(),
+      throwsA(
+        isA<DriveFailure>().having(
+          (e) => e.code,
+          'code',
+          DriveFailureCode.conflict,
+        ),
+      ),
+    );
+    expect(server.statusQueries, 0);
+    expect(server.commits, 1);
+    expect(remote.bytes, [23, 41]);
+    expect(server.sessions.values.last.bytes, hasLength(1024 * 1024));
+    expect(
+      directory
+          .listSync(recursive: true)
+          .whereType<File>()
+          .where((e) => e.path.endsWith('sample.bin'))
+          .single
+          .lengthSync(),
+      first.size,
+    );
+  });
+
+  test(
+    'an expired session after an uncertain last PUT cannot be replaced',
+    () async {
+      final before = await lab.upload(update: false);
+      server.expireDuringFinal = true;
+      for (final peer in [lab, client('first')]) {
+        await expectLater(
+          peer.upload(update: true),
+          throwsA(
+            isA<DriveFailure>().having(
+              (e) => e.code,
+              'code',
+              DriveFailureCode.conflict,
+            ),
+          ),
+        );
+      }
+      expect(server.files[before.id]!.version, 1);
+      expect(server.sessions, hasLength(2));
+      expect(server.commits, 1);
+    },
+  );
+
+  test('a changed remote checksum blocks the sample update even at a stale version', () async {
+    final before = await lab.upload(update: false);
+    server.files[before.id]!.bytes![3] ^= 1;
+    await expectLater(
+      client('first').upload(update: true),
+      throwsA(
+        isA<DriveFailure>().having(
+          (e) => e.code,
+          'code',
+          DriveFailureCode.conflict,
+        ),
+      ),
+    );
+    expect(server.sessions, hasLength(1));
+    expect(server.commits, 1);
+  });
+
+  test(
     'a 401 invalidates the rejected token and obtains a replacement',
     () async {
       server.rejectOldToken = true;
@@ -406,8 +558,10 @@ class _DriveServer {
   var statusQueries = 0;
   var loseFolderResponse = false;
   var loseCommitResponse = false;
+  var offlineAtCommit = false;
   var goOfflineAfterChunk = false;
   var expireAfterChunk = false;
+  var expireDuringFinal = false;
   var offline = false;
   var corruptDownload = false;
   var rejectOldToken = false;
@@ -565,6 +719,11 @@ class _DriveServer {
         return http.Response('', 410);
       }
       if (session.bytes.length < total) return status();
+      if (expireDuringFinal) {
+        expireDuringFinal = false;
+        session.expired = true;
+        throw http.ClientException('final reply missing');
+      }
       final remote = lookup(session.id);
       if (externalUpdateAtCommit) {
         externalUpdateAtCommit = false;
@@ -586,6 +745,11 @@ class _DriveServer {
       files[committed.id] = committed;
       session.complete = true;
       commits++;
+      if (offlineAtCommit) {
+        offlineAtCommit = false;
+        offline = true;
+        throw http.ClientException('offline before acknowledgement');
+      }
       if (loseCommitResponse) {
         loseCommitResponse = false;
         throw http.ClientException('commit reply lost');
