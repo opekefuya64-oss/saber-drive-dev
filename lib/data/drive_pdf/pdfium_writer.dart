@@ -1,6 +1,7 @@
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:math' as math;
 
 import 'package:ffi/ffi.dart';
 import 'package:pdfium_dart/pdfium_dart.dart';
@@ -11,6 +12,7 @@ import 'package:pdfrx/pdfrx.dart' show PdfrxEntryFunctions;
 typedef PdfSheet = ({
   double width,
   double height,
+  bool matchPaper,
   String? source,
   int sourcePage,
 });
@@ -149,14 +151,22 @@ int _importPages(List<PdfSheet> sheets) {
   final doc = _pdf.FPDF_CreateNewDocument();
   _require(doc != nullptr, 'create');
   try {
-    int start = 0;
+    // Defer leading paper until the first physical crop is available.
+    // No second open of a large source is needed to obtain its dimensions.
+    final firstPdf = sheets.indexWhere((p) => p.source != null);
+    final leading = firstPdf < 0 ? 0 : firstPdf;
+    int start = leading;
     while (start < sheets.length) {
       final first = sheets[start];
       final path = first.source;
       if (path == null) {
-        final page = _pdf.FPDFPage_New(doc, start++, first.width, first.height);
-        _require(page != nullptr, 'blank page');
-        _pdf.FPDF_ClosePage(page);
+        final index = start - leading;
+        var end = start + 1;
+        while (end < sheets.length && sheets[end].source == null) {
+          end++;
+        }
+        _insertPaper(doc, sheets.getRange(start, end), index, index - 1);
+        start = end;
         continue;
       }
       // Bulk import keeps references to shared fonts and page resources.
@@ -181,7 +191,7 @@ int _importPages(List<PdfSheet> sheets) {
                   source,
                   indices,
                   end - start,
-                  start,
+                  start - leading,
                 ) !=
                 0,
             'import',
@@ -192,11 +202,47 @@ int _importPages(List<PdfSheet> sheets) {
       }
       start = end;
     }
+    if (leading > 0) _insertPaper(doc, sheets.take(leading), 0, 0);
     _require(_pdf.FPDF_GetPageCount(doc) == sheets.length, 'page count');
     return doc.address;
   } catch (_) {
     _pdf.FPDF_CloseDocument(doc);
     rethrow;
+  }
+}
+
+// A run of inserted pages follows the previous PDF, or the first PDF when
+// inserted at the front. Inspect the actual crop through PDFium, not the
+// asset cache. Keep the editor aspect ratio, orientation and ink coordinates.
+void _insertPaper(
+  FPDF_DOCUMENT doc,
+  Iterable<PdfSheet> sheets,
+  int index,
+  int reference,
+) {
+  double? area;
+  if (reference >= 0 && sheets.any((p) => p.matchPaper)) {
+    final anchor = _pdf.FPDF_LoadPage(doc, reference);
+    _require(anchor != nullptr, 'paper reference');
+    try {
+      area = _pdf.FPDF_GetPageWidthF(anchor) * _pdf.FPDF_GetPageHeightF(anchor);
+      _require(area.isFinite && area > 0, 'paper dimensions');
+    } finally {
+      _pdf.FPDF_ClosePage(anchor);
+    }
+  }
+  for (final sheet in sheets) {
+    final scale = area != null && sheet.matchPaper
+        ? math.sqrt(area / (sheet.width * sheet.height))
+        : 1.0;
+    final page = _pdf.FPDFPage_New(
+      doc,
+      index++,
+      sheet.width * scale,
+      sheet.height * scale,
+    );
+    _require(page != nullptr, 'blank page');
+    _pdf.FPDF_ClosePage(page);
   }
 }
 

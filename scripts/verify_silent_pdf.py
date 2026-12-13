@@ -28,6 +28,9 @@ for i, n in enumerate(order):
         assert source.cropbox == output.cropbox
         assert source.rotation == output.rotation
         assert source.get_contents().get_data() in operators
+    else:
+        assert output.rotation == 0 and output.mediabox == output.cropbox
+        assert (output.mediabox.width, output.mediabox.height) == (440, 300)
     name = folder / f"page-{i+1}"
     subprocess.run(["pdftoppm", "-r", "110", "-cropbox", "-f", str(i+1), "-l",
                     str(i+1), "-singlefile", "-png", str(folder / "annotated.pdf"),
@@ -39,6 +42,7 @@ for i, n in enumerate(order):
         assert red[0] > 240 and max(red[1:]) < 20, (i, red)
         assert min(marker[:2]) > 210 and 120 < marker[2] < 185, (i, marker)
         observed.append(dict(page=i+1, source_index=n, rotation=output.rotation,
+                             points=[float(output.cropbox.width), float(output.cropbox.height)],
                              text=output.extract_text(), ink=red, highlight=marker))
 image = PdfReader(folder / "image-layer.pdf").pages[0]
 assert image.extract_text().splitlines() == original.pages[1].extract_text().splitlines()

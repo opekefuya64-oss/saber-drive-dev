@@ -114,7 +114,12 @@ def verify(folder):
                     if n is None:
                         assert not text.strip() and not dst[i].get_text().strip()
                         assert b" c" in ops and b" gs" in ops
-                        results.append({"source": None, "added_sheet": True})
+                        dims = [float(new.mediabox.width), float(new.mediabox.height)]
+                        assert new.cropbox == new.mediabox
+                        assert dst[i].rect == pymupdf.Rect(0, 0, 440, 300)
+                        assert dims == [440, 300]
+                        results.append({"source": None, "added_sheet": True,
+                                        "points": dims})
                         continue
                     old = before.pages[n]
                     assert text == old.extract_text()

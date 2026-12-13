@@ -62,9 +62,11 @@ void main() {
         for (final (i, n) in order.indexed) {
           final page = pdf.pages[i];
           if (n == null) {
+            // A landscape insert follows the neighboring physical crop.
             final paper = info.pages[i].size;
-            expect(page.width, closeTo(paper.width, .01));
-            expect(page.height, closeTo(paper.height, .01));
+            expect(paper.width / paper.height, closeTo(440 / 300, .00001));
+            expect(page.width, closeTo(440, .01));
+            expect(page.height, closeTo(300, .01));
             continue;
           }
           final text = (await page.loadText())!.fullText;

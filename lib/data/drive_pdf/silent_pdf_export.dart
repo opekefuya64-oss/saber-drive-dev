@@ -12,6 +12,7 @@ import 'package:saber/data/drive_pdf/pdfium_writer.dart';
 import 'package:saber/data/drive_pdf/saber_paths.dart';
 import 'package:saber/data/editor/editor_core_info.dart';
 import 'package:saber/data/editor/editor_exporter.dart';
+import 'package:saber/data/editor/page.dart';
 import 'package:saber/data/note_storage/note_file_group_store.dart';
 import 'package:saber/data/note_storage/snapshot_document.dart';
 import 'package:saber/data/raster_surface_unavailable.dart';
@@ -103,9 +104,15 @@ abstract final class SilentPdfExport {
           page['i'] == null &&
           page['q'] == null)
         break;
+      final width = (page['w'] as num).toDouble();
+      final height = (page['h'] as num).toDouble();
+      // Normalized editor dimensions describe aspect and drawing space.
+      // They are not PDF points. Exclude custom sizes and image backdrops.
+      const area = EditorPage.defaultWidth * EditorPage.defaultHeight;
       sheets.add((
-        width: (page['w'] as num).toDouble(),
-        height: (page['h'] as num).toDouble(),
+        width: width,
+        height: height,
+        matchPaper: bg == null && (width * height - area).abs() < 1,
         source: isPdf ? note.assets[bg!['a'] as int] : null,
         sourcePage: isPdf ? bg!['pdfi'] as int : 0,
       ));
