@@ -9,7 +9,9 @@ class PdfDocumentCache {
   var _requests = 0;
   var _closing = false;
   bool get isDisposed => _closing;
-  final _released = Completer<void>();
+  // Allocate only on disposal or an explicit wait. A fresh EditorCoreInfo
+  // must remain sendable to the preview/export isolate.
+  late final _released = Completer<void>();
 
   /// Windows retains native file locks until PDFium finishes closing.
   /// Callers that will move or delete an import can wait for that boundary.
