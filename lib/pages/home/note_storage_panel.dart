@@ -10,39 +10,36 @@ class NoteStoragePanel extends StatelessWidget {
   const new({super.key});
 
   @override
-  Widget build(BuildContext context) => Align(
-    alignment: AlignmentDirectional.centerStart,
-    child: OutlinedButton.icon(
-      icon: const Icon(Icons.storage_outlined),
-      label: const Text('查看本机笔记占用'),
-      onPressed: () {
-        final usage = NoteStorageUsage.measure(FileManager.getRootDirectory());
-        unawaited(
-          showDialog<void>(
-            context: context,
-            builder: (context) => AlertDialog(
-              title: const Text('本机笔记占用'),
-              scrollable: true,
-              content: FutureBuilder(
-                future: usage,
-                builder: (context, state) {
-                  if (state.hasError) return const Text('暂时无法读取当前笔记目录。');
-                  final result = state.data;
-                  if (result == null) return const LinearProgressIndicator();
-                  return _UsageDetails(result);
-                },
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.of(context).pop(),
-                  child: const Text('关闭'),
-                ),
-              ],
+  Widget build(BuildContext context) => OutlinedButton.icon(
+    icon: const Icon(Icons.storage_outlined),
+    label: const Text('查看本机笔记占用'),
+    onPressed: () {
+      final usage = NoteStorageUsage.measure(FileManager.getRootDirectory());
+      unawaited(
+        showDialog<void>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('本机笔记占用'),
+            scrollable: true,
+            content: FutureBuilder(
+              future: usage,
+              builder: (context, state) {
+                if (state.hasError) return const Text('暂时无法读取当前笔记目录。');
+                final result = state.data;
+                if (result == null) return const LinearProgressIndicator();
+                return _UsageDetails(result);
+              },
             ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(),
+                child: const Text('关闭'),
+              ),
+            ],
           ),
-        );
-      },
-    ),
+        ),
+      );
+    },
   );
 }
 
