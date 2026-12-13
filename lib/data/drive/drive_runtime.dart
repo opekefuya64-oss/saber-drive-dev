@@ -25,10 +25,25 @@ typedef ScheduleDrive = Future<void> Function(
   Duration after,
 );
 
+/// The Android entry point always uses the platform defaults. Standalone
+/// probes can supply a synthetic account and transport without putting
+/// credentials, clients or test flags into WorkManager input data.
+typedef DriveWorkerServices = ({
+  DriveAuthorization auth,
+  DriveApi Function(DriveToken) createClient,
+  Future<List<ConnectivityResult>> Function() network,
+});
+
 /// Coordinates one signed-in account. No interactive auth is requested from
 /// startup, background work or save callbacks. Tokens stay in the Google SDK.
 class DriveRuntime {
-  new _(this.support, this.identity, this.workspace);
+  new _(this.support, this.identity, this.workspace, this._services);
+  final DriveWorkerServices _services;
+  static final DriveWorkerServices _platform = (
+    auth: _auth,
+    createClient: DriveApi.authenticated,
+    network: Connectivity().checkConnectivity,
+  );
 
   final Directory support;
   final String identity;
@@ -49,7 +64,7 @@ class DriveRuntime {
   static var _sessionGeneration = 0;
   bool get _active =>
       !_stopped &&
-      _auth.storageIdentity == identity &&
+      _services.auth.storageIdentity == identity &&
       workspace.active &&
       (workspace.space == .sample || FileManager.useLocalNoteGroups);
 
@@ -73,7 +88,7 @@ class DriveRuntime {
         'Account changed',
       );
     }
-    final session = DriveRuntime._(support, identity, space);
+    final session = DriveRuntime._(support, identity, space, _platform);
     current = session;
     bindEditor(support);
     session._network = Connectivity().onConnectivityChanged.listen(
@@ -144,7 +159,7 @@ class DriveRuntime {
       if (!links.any((v) => v != ConnectivityResult.none) ||
           generation != _sessionGeneration)
         return;
-      final restored = await _silentSession(active);
+      final restored = await _silentSession(active, _auth);
       if (restored != null && generation == _sessionGeneration) {
         await attach(restored.$1, restored.$2);
       }
@@ -167,23 +182,30 @@ class DriveRuntime {
     }
   }
 
-  static Future<(Directory, String)?> _silentSession(String account) async {
+  static Future<(Directory, String)?> _silentSession(
+    String account,
+    DriveAuthorization auth,
+  ) async {
     if (await QueuedDriveSample.activeAccount() != account) return null;
     final support = await _supportDirectory();
     final clientId = await File(p.join(support.path, 'web-client-id'))
         .readAsString();
-    await _auth.configure(clientId.trim());
-    await _auth.restore();
-    final id = _auth.storageIdentity;
+    await auth.configure(clientId.trim());
+    if (!await auth.restore(account)) return null;
+    final id = auth.storageIdentity;
     if (id == null ||
         QueuedDriveSample.identityHash(id) != account ||
-        !await _auth.hasDriveAccess() ||
+        !await auth.hasDriveAccess() ||
         await QueuedDriveSample.activeAccount() != account)
       return null;
     return (support, id);
   }
 
-  static Future<bool> runWorker(Map<String, dynamic>? data) async {
+  static Future<bool> runWorker(
+    Map<String, dynamic>? data, {
+    DriveWorkerServices? services,
+  }) async {
+    final environment = services ?? _platform;
     final account = data?['account'];
     if (account is! String ||
         data?['space'] !=
@@ -193,7 +215,12 @@ class DriveRuntime {
       return true;
     DriveApi? api;
     try {
-      final session = await _silentSession(account);
+      if (await QueuedDriveSample.activeAccount() != account) return true;
+      if (!(await environment.network()).any(
+        (v) => v != ConnectivityResult.none,
+      ))
+        return false;
+      final session = await _silentSession(account, environment.auth);
       if (session == null) return true;
       FlavorConfig.setupFromEnvironment();
       StrokeOptionsExtension.setDefaults();
@@ -215,9 +242,8 @@ class DriveRuntime {
             )
           : DriveWorkspace.sample(session.$1, session.$2);
       if (!space.active || !space.options.automatic) return true;
-      if (!space.options.allows(await Connectivity().checkConnectivity()))
-        return false;
-      final run = DriveRuntime._(session.$1, session.$2, space);
+      if (!space.options.allows(await environment.network())) return false;
+      final run = DriveRuntime._(session.$1, session.$2, space, environment);
       api = run.client();
       await space.prepare();
       await space.replay();
@@ -237,14 +263,14 @@ class DriveRuntime {
   }
 
   DriveApi client() {
-    final credentials = _auth.tokenProvider();
-    return DriveApi.authenticated(({rejectedToken}) async {
+    final credentials = _services.auth.tokenProvider();
+    return _services.createClient(({rejectedToken}) async {
       if (!_active)
         throw const DriveFailure(
           DriveFailureCode.authorization,
           'Account changed',
         );
-      if (!workspace.options.allows(await Connectivity().checkConnectivity())) {
+      if (!workspace.options.allows(await _services.network())) {
         throw const DriveFailure(DriveFailureCode.network, 'Network policy');
       }
       final token = await credentials(rejectedToken: rejectedToken);

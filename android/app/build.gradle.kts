@@ -8,6 +8,9 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+// The offline worker harness must never share an Android sandbox with Saber.
+val workerProbe = providers.gradleProperty("target").orNull
+    ?.replace('\\', '/')?.endsWith("scripts/phase6_android_worker_probe.dart") == true
 val keystoreProperties = Properties()
 val keystorePropertiesFile = rootProject.file("key.properties")
 if (keystorePropertiesFile.exists()) {
@@ -31,6 +34,8 @@ android {
     defaultConfig {
         // https://flutter.dev/to/review-gradle-config
         applicationId = "com.adilhanney.saber.drivedev"
+        if (workerProbe) applicationIdSuffix = ".workerprobe"
+        manifestPlaceholders["saberDriveLabel"] = if (workerProbe) "Saber Worker Probe" else "Saber Drive Dev"
         // If you change this minSdk, also update patches/pre/remove_proprietary_dependencies.sh.
         minSdk = 26
         targetSdk = flutter.targetSdkVersion

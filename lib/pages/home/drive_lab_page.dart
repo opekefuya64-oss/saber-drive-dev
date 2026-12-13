@@ -60,11 +60,10 @@ class _DriveLabPageState extends State<DriveLabPage> {
         if (saved.isNotEmpty) _clientId.text = saved;
       }
       if (_clientId.text.isEmpty) return;
-      final clientId = _clientId.text.trim();
-      await _authorization.configure(clientId);
-      await _clientIdFile.writeAsString(clientId, flush: true);
-      await _authorization.restore();
-      await _refresh();
+      final active = await QueuedDriveSample.activeAccount();
+      if (!mounted || active == null) return;
+      await _authorization.configure(_clientId.text.trim());
+      if (await _authorization.restore(active)) await _refresh();
     } on GoogleSignInException catch (error) {
       _record('Restore login: ${error.code.name}');
     } on DriveFailure catch (error) {
@@ -84,7 +83,7 @@ class _DriveLabPageState extends State<DriveLabPage> {
     });
   }
 
-  Future<void> _refresh() async {
+  Future<void> _refresh({bool interactive = false}) async {
     _sourceWake?.cancel();
     _api?.close();
     _api = null;
@@ -94,17 +93,22 @@ class _DriveLabPageState extends State<DriveLabPage> {
     final id = _authorization.storageIdentity;
     if (id == null || !await _authorization.hasDriveAccess() || !mounted)
       return;
+    final queued = QueuedDriveSample(_storage!, id);
+    if (interactive) {
+      await _authorization.remember();
+      if (!mounted || _authorization.storageIdentity != id) return;
+      await queued.activate();
+    }
+    if (!queued.isActive || !mounted) return;
+    await DriveRuntime.attach(_storage!, id);
+    if (!mounted || !queued.isActive || _authorization.storageIdentity != id)
+      return;
     _access = true;
     final api = DriveApi.authenticated(_authorization.tokenProvider());
     _api = api;
     _lab = DriveLab(directory: _storage!, accountId: id, api: api);
-    final queued = QueuedDriveSample(_storage!, id);
-    await queued.activate();
-    await DriveRuntime.attach(_storage!, id);
-    if (mounted) {
-      _queuedSample = queued;
-      _requestSourceWake();
-    }
+    _queuedSample = queued;
+    _requestSourceWake();
   }
 
   void _requestSourceWake() {
@@ -247,7 +251,7 @@ class _DriveLabPageState extends State<DriveLabPage> {
           ),
           Text(switch ((account != null, _access)) {
             (false, _) => 'Google account not connected',
-            (true, false) => 'Connected · Drive permission needed',
+            (true, false) => '已记录账号 · 仍需核验 Drive 授权',
             (true, true) => 'Connected · drive.file authorized',
           }),
           if (_authorization.accountLabel case final label?) Text(label),
@@ -263,7 +267,7 @@ class _DriveLabPageState extends State<DriveLabPage> {
                         await _clientIdFile.writeAsString(id, flush: true);
                         await _authorization.configure(id);
                         await _authorization.signIn();
-                        await _refresh();
+                        await _refresh(interactive: true);
                       })
                     : null,
                 child: const Text('Google login'),
@@ -272,7 +276,7 @@ class _DriveLabPageState extends State<DriveLabPage> {
                 onPressed: ready && account != null
                     ? () => _run('Authorize Drive', () async {
                         await _authorization.grantDriveAccess();
-                        await _refresh();
+                        await _refresh(interactive: true);
                       })
                     : null,
                 child: const Text('Authorize Drive'),
@@ -281,9 +285,18 @@ class _DriveLabPageState extends State<DriveLabPage> {
                 onPressed: ready && account != null
                     ? () => _run('Sign out', () async {
                         DriveRuntime.disconnect();
-                        await _queuedSample?.deactivate();
-                        await _authorization.signOut();
-                        await _refresh();
+                        final id = _authorization.storageIdentity;
+                        try {
+                          if (id != null) {
+                            await QueuedDriveSample(_storage!, id).deactivate();
+                          }
+                        } finally {
+                          try {
+                            await _authorization.signOut();
+                          } finally {
+                            await _refresh();
+                          }
+                        }
                       })
                     : null,
                 child: const Text('Sign out'),

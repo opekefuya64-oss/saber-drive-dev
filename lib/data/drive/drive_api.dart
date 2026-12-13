@@ -351,6 +351,32 @@ class DriveApi {
     );
   }
 
+  /// Before touching any file, verify who owns this new authorization. In
+  /// particular, Android's account selector uses email rather than the stable
+  /// Google subject. The durable binding also checks Drive's permission ID.
+  Future<String> permissionFor(String expectedEmail) async {
+    const operation = 'Verify Drive account';
+    final response = await _request(
+      operation,
+      'GET',
+      _url('/drive/v3/about', {'fields': 'user(emailAddress,permissionId)'}),
+    );
+    if (response.statusCode != 200)
+      throw _failed(operation, response.statusCode);
+    final user = _json(response)['user'];
+    if (user
+        case {
+          'emailAddress': final String email,
+          'permissionId': final String permission,
+        }
+        when email.isNotEmpty &&
+            email.toLowerCase() == expectedEmail.toLowerCase() &&
+            permission.isNotEmpty) {
+      return permission;
+    }
+    throw const DriveFailure(DriveFailureCode.authorization, operation);
+  }
+
   Future<String> reserveId() async {
     const operation = 'Reserve file ID';
     final response = await _request(

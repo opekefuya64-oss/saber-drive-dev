@@ -1,9 +1,8 @@
-import 'dart:convert';
 import 'dart:io';
 
-import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import 'package:saber/data/drive/drive_account_binding.dart';
 import 'package:saber/data/drive/drive_api.dart';
 import 'package:saber/data/drive/drive_authorization.dart';
 import 'package:saber/data/note_storage/drive_note_source_publisher.dart';
@@ -34,8 +33,7 @@ class QueuedDriveSample {
   File get _folder => File(p.join(store.root.path, 'source-folder'));
   File get _database => noteIndexFile(store);
 
-  static String identityHash(String identity) =>
-      sha256.convert(utf8.encode(identity)).toString();
+  static String identityHash(String identity) => driveAccountKey(identity);
 
   static Future<String?> activeAccount() async {
     final app = await getApplicationSupportDirectory();
@@ -145,19 +143,21 @@ Future<bool> runQueuedDriveSampleWorker(Map<String, dynamic>? input) async {
   if (expected == null) return true;
   DriveApi? api;
   try {
+    if (await QueuedDriveSample.activeAccount() != expected) return true;
     final app = await getApplicationSupportDirectory();
     final storage = Directory(p.join(app.path, 'drive-phase-1'));
     final clientId = await File(p.join(storage.path, 'web-client-id'))
         .readAsString();
     final auth = DriveAuthorization.instance;
     await auth.configure(clientId.trim());
-    await auth.restore();
+    if (!await auth.restore(expected)) return true;
     final identity = auth.storageIdentity;
     if (identity == null ||
         QueuedDriveSample.identityHash(identity) != expected)
       return true;
     final lab = QueuedDriveSample(storage, identity);
-    if (!lab.isActive || !await auth.hasDriveAccess()) return true;
+    if (!lab.isActive || !await auth.hasDriveAccess() || !lab.isActive)
+      return true;
     api = DriveApi.authenticated(auth.tokenProvider());
     return !await lab.pump(api);
   } on DriveFailure catch (failure) {
