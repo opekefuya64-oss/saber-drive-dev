@@ -69,9 +69,34 @@ class _Publication {
   late final File staged = _file();
   late final String parent;
   late final String id;
+  static final _uuid = RegExp(
+    r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
+  );
+  static const _changedBytes = DriveFailure(
+    DriveFailureCode.integrity,
+    'Staged bytes changed',
+  );
+
+  void _checkDeliveryPath() {
+    for (final directory in [owner.store.directory, staged.parent]) {
+      final type = FileSystemEntity.typeSync(
+        directory.path,
+        followLinks: false,
+      );
+      if (type != FileSystemEntityType.notFound &&
+          type != FileSystemEntityType.directory) {
+        throw changedDriveItem;
+      }
+    }
+    final type = FileSystemEntity.typeSync(staged.path, followLinks: false);
+    if (type != FileSystemEntityType.notFound &&
+        type != FileSystemEntityType.file) {
+      throw changedDriveItem;
+    }
+  }
 
   File _file() {
-    if (!RegExp(r'^[0-9a-f-]{36}$').hasMatch(claim.operationId)) {
+    if (!_uuid.hasMatch(claim.operationId)) {
       throw const FormatException('Invalid operation');
     }
     return File(
@@ -104,10 +129,13 @@ class _Publication {
   );
 
   Future<RemoteNoteVersion> run() async {
+    _checkDeliveryPath();
     // A released preflight can be superseded until any version-specific
     // bytes or metadata mutation are ready. Never mark old sessions.
     if (state.isEmpty && !staged.existsSync()) state['draft'] = true;
     persist();
+    // Reclaim before network I/O, even if the next request will fail.
+    await _clearPreparation();
     await owner.store.verify(claim.snapshot);
     final tree = DriveTree(
       api: api,
@@ -330,61 +358,131 @@ class _Publication {
     }
     state['verified'] = driveReceipt(file, claim.snapshot.path);
     persist();
+    _checkDeliveryPath();
     if (staged.existsSync()) await staged.delete();
     return (id: file.id, version: file.version, revision: file.revision);
   }
 
-  Future<void> _prepare({required bool canRegenerate}) async {
-    persist();
-    if (!staged.existsSync()) {
-      // Re-rendering a PDF can change its trailer ID. Never combine bytes
-      // from two renders in an active session.
-      if (!canRegenerate && output == .pdf) throw changedDriveItem;
-      await staged.parent.create(recursive: true);
-      final scratch = await staged.parent.createTemp('prepare-');
-      final temp = File(p.join(scratch.path, 'prepared'));
-      try {
-        if (output == .source) {
-          final doc = await SnapshotDocument.open(owner.store, claim.snapshot);
-          await doc.validateEditorPages();
-          await writeSnapshotSba(owner.store, claim.snapshot, temp);
+  Directory _preparation(Object? lease) {
+    if (lease is! String || !_uuid.hasMatch(lease)) {
+      throw changedDriveItem;
+    }
+    return Directory(
+      p.join(staged.parent.path, 'prepare-${claim.operationId}-$lease'),
+    );
+  }
+
+  /// A crash can leave a nearly complete archive or PDF. The durable lease
+  /// identifies one private scratch directory. Never sweep by age or prefix,
+  /// and never touch the sibling .sba/.pdf pinned by a resumable session.
+  Future<void> _clearPreparation() async {
+    if (!state.containsKey('prepareLease')) return;
+    _checkDeliveryPath();
+    final scratch = _preparation(state['prepareLease']);
+    final type = FileSystemEntity.typeSync(scratch.path, followLinks: false);
+    if (type != FileSystemEntityType.notFound) {
+      if (type != FileSystemEntityType.directory) throw changedDriveItem;
+      final remove = <FileSystemEntity>[];
+      // Validate the whole shape before removing even one file. A completed
+      // rename may leave both "prepared" and the empty PDF render directory.
+      var seenExport = false;
+      await for (final item in scratch.list(followLinks: false)) {
+        final name = p.basename(item.path);
+        if (item is File && name == 'prepared') {
+          remove.add(item);
+        } else if (output == .pdf &&
+            !seenExport &&
+            item is Directory &&
+            RegExp(r'^\.export-[A-Za-z0-9_-]{5,32}$').hasMatch(name)) {
+          seenExport = true;
+          await for (final part in item.list(followLinks: false)) {
+            if (part is! File || p.basename(part.path) != 'render.part') {
+              throw changedDriveItem;
+            }
+            remove.add(part);
+          }
+          remove.add(item);
         } else {
-          await SilentPdfExport.write(
-            owner.store,
-            claim.snapshot,
-            temp,
-            allowRasterization: owner.foreground,
-            cancelled: () => !owner.accountActive(),
-            progress: (n, total) {
-              if (n % 20 == 0) persist();
-            },
-          );
+          throw changedDriveItem;
         }
-        // Clear the marker durably before the first prepared file appears.
-        // A restart can now re-use it only with this exact operation.
-        state.remove('draft');
-        persist();
-        if (!staged.existsSync()) await temp.rename(staged.path);
-      } finally {
-        await scratch.delete(recursive: true);
+      }
+      // A stale worker cannot clear the new owner's workspace.
+      persist();
+      for (final item in [...remove, scratch]) {
+        await item.delete();
       }
     }
-    final hash = await DriveFingerprint.ofFile(staged.path);
-    if (hash.size == 0 ||
-        (state['sha256'] != null &&
-            state['sha256'] != hash.sha256Hex &&
-            (!canRegenerate || output == .source))) {
-      throw const DriveFailure(
-        DriveFailureCode.integrity,
-        'Staged bytes changed',
-      );
-    }
-    state.remove('draft');
-    state.addAll({
-      'sha256': hash.sha256Hex,
-      'md5': hash.md5Hex,
-      'size': hash.size,
-    });
+    state.remove('prepareLease');
     persist();
+  }
+
+  bool _matches(DriveFingerprint hash) =>
+      hash.size > 0 &&
+      state['size'] == hash.size &&
+      state['sha256'] == hash.sha256Hex &&
+      state['md5'] == hash.md5Hex;
+
+  Future<void> _prepare({required bool canRegenerate}) async {
+    persist();
+    _checkDeliveryPath();
+    if (staged.existsSync()) {
+      // An old file without a seal is not a valid source of new bytes.
+      if (!_matches(await DriveFingerprint.ofFile(staged.path))) {
+        throw _changedBytes;
+      }
+      return;
+    }
+    // Re-rendering a PDF can change its trailer ID. Never combine bytes
+    // from two renders in an active session.
+    if (!canRegenerate && output == .pdf) throw changedDriveItem;
+    await staged.parent.create(recursive: true);
+    final scratch = _preparation(claim.lease);
+    if (FileSystemEntity.typeSync(scratch.path, followLinks: false) !=
+        FileSystemEntityType.notFound) {
+      throw changedDriveItem;
+    }
+    state['prepareLease'] = claim.lease;
+    persist();
+    await scratch.create();
+    final temp = File(p.join(scratch.path, 'prepared'));
+    try {
+      if (output == .source) {
+        final doc = await SnapshotDocument.open(owner.store, claim.snapshot);
+        await doc.validateEditorPages();
+        await writeSnapshotSba(owner.store, claim.snapshot, temp);
+      } else {
+        await SilentPdfExport.write(
+          owner.store,
+          claim.snapshot,
+          temp,
+          allowRasterization: owner.foreground,
+          cancelled: () => !owner.accountActive(),
+          progress: (n, total) {
+            if (n % 20 == 0) persist();
+          },
+        );
+      }
+      // Seal once, before the rename. If generation was interrupted there
+      // cannot be an unverified delivery file after the restart.
+      final hash = await DriveFingerprint.ofFile(temp.path);
+      if (hash.size == 0 ||
+          (state['sha256'] != null &&
+              !_matches(hash) &&
+              (!canRegenerate || output == .source))) {
+        throw _changedBytes;
+      }
+      state.remove('draft');
+      state.addAll({
+        'sha256': hash.sha256Hex,
+        'md5': hash.md5Hex,
+        'size': hash.size,
+      });
+      persist();
+      _checkDeliveryPath();
+      if (staged.existsSync()) throw _changedBytes;
+      await temp.rename(staged.path);
+    } finally {
+      await _clearPreparation();
+    }
   }
 }

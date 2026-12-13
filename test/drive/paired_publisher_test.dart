@@ -34,6 +34,207 @@ void main() {
     await f.root.delete(recursive: true);
   });
 
+  Future<Directory> interruptPreparation({
+    bool pdf = false,
+    String? lease,
+  }) async {
+    await f.save();
+    if (pdf) await f.run();
+    final claim = f.index.claim(f.library, f.now)!;
+    expect(claim.key.output, pdf ? NoteOutput.pdf : NoteOutput.source);
+    expect(
+      f.index.checkpoint(claim, {
+        'draft': true,
+        'prepareLease': lease ?? claim.lease,
+      }, f.now),
+      isTrue,
+    );
+    return Directory(
+      '${f.store.directory.path}/deliveries/prepare-${claim.operationId}-${claim.lease}',
+    ).create(recursive: true);
+  }
+
+  void restartAfterLease() {
+    f.reopen();
+    f.now += NoteMetadataIndex.leaseTime.inMilliseconds + 1;
+  }
+
+  test(
+    'only a reclaimed job can discard its abandoned archive scratch',
+    () async {
+      final work = await interruptPreparation();
+      final part = File('${work.path}/prepared')..writeAsStringSync('partial');
+      final legacy = Directory('${work.parent.path}/prepare-legacy')
+        ..createSync();
+      final other = File('${legacy.path}/prepared')..writeAsStringSync('keep');
+      final session = File('${work.parent.path}/another.pdf')
+        ..writeAsStringSync('active');
+      final head = (await f.store.open(f.path))!;
+      expect(await f.run(), isFalse);
+      expect(part.readAsStringSync(), 'partial');
+      restartAfterLease();
+      cloud.offline = true;
+      await f.run();
+      expect(work.existsSync(), isFalse);
+      expect(other.readAsStringSync(), 'keep');
+      expect(session.readAsStringSync(), 'active');
+      await f.store.verify(head);
+      cloud.offline = false;
+      f.now += 2000;
+      await f.drain();
+      expect(f.jobs, isEmpty);
+      expect(cloud.source.tags['saberGroup'], head.digest);
+    },
+  );
+
+  test('reclaim interrupted PDFium output without using it as media', () async {
+    final work = await interruptPreparation(pdf: true);
+    final render = Directory('${work.path}/.export-AC9Qyz')..createSync();
+    File('${render.path}/render.part').writeAsStringSync('unfinished');
+    restartAfterLease();
+    await f.drain();
+    expect(work.existsSync(), isFalse);
+    expect(cloud.pdf.bytes, isNotEmpty);
+    expect(String.fromCharCodes(cloud.pdf.bytes.take(5)), '%PDF-');
+    expect(f.jobs, isEmpty);
+  });
+
+  test('interrupted scratch cleanup itself can be replayed', () async {
+    final work = await interruptPreparation();
+    await work.delete();
+    restartAfterLease();
+    await f.drain();
+    expect(cloud.commits, 2);
+    expect(f.jobs, isEmpty);
+    expect(work.parent.listSync(), isEmpty);
+  });
+
+  test(
+    'unexpected scratch contents are isolated without deleting any file',
+    () async {
+      final work = await interruptPreparation();
+      final temp = File('${work.path}/prepared')..writeAsStringSync('half');
+      final alien = File('${work.path}/unexpected.sbn2')
+        ..writeAsStringSync('keep');
+      restartAfterLease();
+      await f.run();
+      expect(temp.readAsStringSync(), 'half');
+      expect(alien.readAsStringSync(), 'keep');
+      expect(f.jobs.firstWhere((j) => j['output'] == 'source')['conflict'], 1);
+      expect(cloud.requests, 0);
+    },
+  );
+
+  test('an invalid preparation lease is never interpreted as a path', () async {
+    final work = await interruptPreparation(lease: '../prepared');
+    final temp = File('${work.path}/prepared')..writeAsStringSync('keep');
+    restartAfterLease();
+    await f.run();
+    expect(temp.readAsStringSync(), 'keep');
+    expect(cloud.requests, 0);
+    expect(f.jobs.firstWhere((j) => j['output'] == 'source')['conflict'], 1);
+  });
+
+  Future<File> priorDelivery({
+    required bool pdf,
+    required bool fingerprint,
+  }) async {
+    await f.save();
+    if (pdf) await f.run();
+    final claim = f.index.claim(f.library, f.now)!;
+    expect(claim.key.output, pdf ? NoteOutput.pdf : NoteOutput.source);
+    final file = File(
+      '${f.store.directory.path}/deliveries/${claim.operationId}.${pdf ? 'pdf' : 'sba'}',
+    );
+    await file.parent.create(recursive: true);
+    await file.writeAsString('original');
+    if (fingerprint) {
+      final hash = await DriveFingerprint.ofFile(file.path);
+      expect(
+        f.index.checkpoint(claim, {
+          'size': hash.size,
+          'sha256': hash.sha256Hex,
+          'md5': hash.md5Hex,
+        }, f.now),
+        isTrue,
+      );
+    }
+    await file.writeAsString('replaced'); // Same length, different bytes.
+    restartAfterLease();
+    return file;
+  }
+
+  test(
+    'never bless a preexisting source package without a stored hash',
+    () async {
+      final staged = await priorDelivery(pdf: false, fingerprint: false);
+      await f.run();
+      expect(cloud.sessions, 0);
+      expect(f.value('source_version'), 0);
+      expect(staged.readAsStringSync(), 'replaced');
+      expect(f.jobs.firstWhere((j) => j['output'] == 'source')['conflict'], 1);
+    },
+  );
+
+  test(
+    'a replaced PDF is rejected even before the upload session exists',
+    () async {
+      final staged = await priorDelivery(pdf: true, fingerprint: true);
+      await f.run();
+      expect(cloud.sessions, 1); // The Source only.
+      expect(f.value('pdf_version'), 0);
+      expect(staged.readAsStringSync(), 'replaced');
+      expect(f.jobs.single['conflict'], 1);
+    },
+  );
+
+  test(
+    'a missing PDF can be freshly rendered before any upload starts',
+    () async {
+      final staged = await priorDelivery(pdf: true, fingerprint: true);
+      await staged.delete();
+      await f.run();
+      expect(f.jobs, isEmpty);
+      expect(f.value('pdf_version'), 1);
+      expect(String.fromCharCodes(cloud.pdf.bytes.take(5)), '%PDF-');
+    },
+  );
+
+  if (!Platform.isWindows) {
+    test(
+      'a linked delivery root is isolated before generating media',
+      () async {
+        await f.save();
+        final elsewhere = Directory('${f.root.path}/outside')..createSync();
+        final link = Link('${f.store.directory.path}/deliveries')
+          ..createSync(elsewhere.path);
+        await f.run();
+        expect(link.existsSync(), isTrue);
+        expect(elsewhere.listSync(), isEmpty);
+        expect(cloud.requests, 0);
+        expect(
+          f.jobs.firstWhere((j) => j['output'] == 'source')['conflict'],
+          1,
+        );
+      },
+    );
+
+    test('cleanup never follows a linked render directory', () async {
+      final work = await interruptPreparation(pdf: true);
+      final elsewhere = Directory('${f.root.path}/outside')..createSync();
+      final part = File('${elsewhere.path}/render.part')
+        ..writeAsStringSync('keep');
+      final link = Link('${work.path}/.export-ABC123')
+        ..createSync(elsewhere.path);
+      restartAfterLease();
+      await f.run();
+      expect(part.readAsStringSync(), 'keep');
+      expect(link.existsSync(), isTrue);
+      expect(f.jobs.single['conflict'], 1);
+      expect(cloud.commits, 1);
+    });
+  }
+
   test(
     'two durable outputs reuse folder and file IDs across saves and restart',
     () async {
