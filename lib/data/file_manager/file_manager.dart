@@ -90,9 +90,16 @@ class FileManager {
 
     if (shouldWatchRootDirectory) {
       try {
-        await noteGroups.recoverAll(onFolderMoved: _rebindMovedFolder);
+        await noteGroups.recoverAll(
+          onFolderMoved: _rebindMovedFolder,
+          onNoteError: (error, stack) => log.severe(
+            'Isolated a local note recovery conflict',
+            error,
+            stack,
+          ),
+        );
         await noteGroups.removeAbandonedStaging();
-      } on Exception catch (error, stack) {
+      } catch (error, stack) {
         log.severe('Unable to recover a local note group', error, stack);
       }
       unawaited(watchRootDirectory());

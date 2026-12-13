@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
@@ -70,6 +71,119 @@ void main() {
       expect(recovered?.version, old.version);
       expect(await projection().readAsBytes(), [1]);
       expect(await projection('.0').readAsBytes(), [5]);
+    },
+  );
+
+  for (final suffix in ['', '.0', '.1']) {
+    test(
+      'replay protects a foreign modification made after journal preparation ($suffix)',
+      () async {
+        final original = await store.commit(
+          path,
+          group(1, [3]),
+          expected: null,
+        );
+        final interrupted = NoteFileGroupStore(
+          directory,
+          afterStage: (stage) {
+            if (stage == .prepared) throw StateError('process exit');
+          },
+        );
+        await expectLater(
+          interrupted.commit(path, group(2, [4, 5]), expected: original),
+          throwsStateError,
+        );
+        final target = projection(suffix);
+        await target.writeAsBytes([0x55, 0x66], flush: true);
+        final reopened = NoteFileGroupStore(directory);
+        await expectLater(
+          reopened.open(path),
+          throwsA(isA<FileSystemException>()),
+        );
+        expect(await target.readAsBytes(), [0x55, 0x66]);
+        if (suffix != '') expect(await projection().readAsBytes(), [1]);
+        if (suffix != '.0') expect(await projection('.0').readAsBytes(), [3]);
+        if (suffix != '.1') expect(projection('.1').existsSync(), isFalse);
+        expect((await reopened.committedHeads().single).version, 1);
+        await reopened.verify(original);
+      },
+    );
+  }
+
+  test('an externally replaced extra attachment cannot be retired', () async {
+    final original = await store.commit(path, group(1, [3, 4]), expected: null);
+    final changed = NoteFileGroupStore(
+      directory,
+      afterStage: (stage) async {
+        if (stage == .prepared) await projection('.1').writeAsBytes([10]);
+      },
+    );
+    await expectLater(
+      changed.commit(path, group(2, [5]), expected: original),
+      throwsA(isA<FileSystemException>()),
+    );
+    expect(await projection('.1').readAsBytes(), [10]);
+    expect(await projection('.0').readAsBytes(), [3]);
+    expect(await projection().readAsBytes(), [1]);
+    expect((await store.committedHeads().single).version, 1);
+  });
+
+  test('reject path traversal and version gaps in a replay record', () async {
+    final original = await store.commit(path, group(1, [3]), expected: null);
+    final invalid = original.toJson()..['noteId'] = '../other';
+    expect(() => NoteSnapshot.fromJson(invalid), throwsFormatException);
+    final slot = await Directory('${store.directory.path}/notes').list().single;
+    final pending = File('${slot.path}/pending.json');
+    await pending.writeAsString(jsonEncode(original.toJson()..['version'] = 3));
+    await expectLater(store.open(path), throwsStateError);
+    expect(await projection().readAsBytes(), [1]);
+  });
+
+  test('startup recovers independent notes around a conflict', () async {
+    final broken = NoteFileGroupStore(
+      directory,
+      afterStage: (stage) {
+        if (stage == .prepared) throw StateError('process exit');
+      },
+    );
+    for (final name in [path, '/other', '/third']) {
+      await expectLater(
+        broken.commit(name, group(9, [4]), expected: null),
+        throwsStateError,
+      );
+    }
+    await projection().parent.create(recursive: true);
+    await projection().writeAsBytes([12]);
+    final errors = <Object>[];
+    final replayed = await store.recoverAll(
+      onNoteError: (e, _) => errors.add(e),
+    );
+    expect(replayed.map((s) => s.path), unorderedEquals(['/other', '/third']));
+    expect(errors.single, isA<FileSystemException>());
+    expect(await projection().readAsBytes(), [12]);
+    await expectLater(store.recoverAll(), throwsA(isA<FileSystemException>()));
+  });
+
+  test(
+    'an external edit during interrupted move is kept at the source',
+    () async {
+      final first = await store.commit(path, group(1, [4]), expected: null);
+      final broken = NoteFileGroupStore(
+        directory,
+        afterStage: (stage) {
+          if (stage == .attachment) throw StateError('process exit');
+        },
+      );
+      await expectLater(broken.move(path, '/new'), throwsStateError);
+      await projection().writeAsBytes([12, 13]);
+      await expectLater(
+        store.recoverAll(),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(await projection().readAsBytes(), [12, 13]);
+      expect(await projection('.0').readAsBytes(), [4]);
+      expect(await store.open('/new'), isNull);
+      await store.verify(first);
     },
   );
 

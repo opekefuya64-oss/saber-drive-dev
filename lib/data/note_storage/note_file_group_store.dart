@@ -22,7 +22,11 @@ class NoteSnapshot {
     required this.version,
     required this.committedAt,
     required List<SnapshotPart> members,
-  }) : members = List.unmodifiable(members);
+  }) : members = List.unmodifiable(members) {
+    if (!_safeId.hasMatch(noteId) || version < 1 || members.isEmpty) {
+      throw const FormatException('Invalid snapshot identity or version');
+    }
+  }
 
   factory NoteSnapshot.fromJson(Map<String, dynamic> json) => NoteSnapshot(
     noteId: json['noteId'] as String,
@@ -52,6 +56,7 @@ class NoteSnapshot {
       .convert(utf8.encode(jsonEncode(members.map(_partJson).toList())))
       .toString();
 
+  static final _safeId = RegExp(r'^[a-zA-Z0-9_-]{1,100}$');
   static final _hexDigest = RegExp(r'^[a-f0-9]{64}$');
   static List<Object> _partJson(SnapshotPart part) => [
     part.digest,
@@ -117,30 +122,46 @@ class NoteFileGroupStore {
         return await _load(_head(path)) ?? (adopt ? await _adopt(path) : null);
       });
 
-  Future<List<NoteSnapshot>> recoverAll({FolderMoved? onFolderMoved}) async {
+  Future<List<NoteSnapshot>> recoverAll({
+    FolderMoved? onFolderMoved,
+    void Function(Object error, StackTrace stack)? onNoteError,
+  }) async {
     await _recoverFolderMoves(onFolderMoved);
     final recovered = <NoteSnapshot>[];
     if (!_journalDirectory.existsSync()) return recovered;
     await for (final entry in _journalDirectory.list(followLinks: false)) {
       if (entry is! Directory) continue;
-      final moveLog = File(p.join(entry.path, 'move.json'));
-      if (moveLog.existsSync()) {
-        final record =
-            jsonDecode(await moveLog.readAsString()) as Map<String, dynamic>;
-        final from = record['from'] as String;
-        final to = NoteSnapshot.fromJson(record['to'] as Map<String, dynamic>);
-        if (p.equals(_slot(from).path, entry.path)) {
+      try {
+        final moveLog = File(p.join(entry.path, 'move.json'));
+        if (moveLog.existsSync()) {
+          final record =
+              jsonDecode(await moveLog.readAsString()) as Map<String, dynamic>;
+          final from = record['from'] as String;
+          final to = NoteSnapshot.fromJson(
+            record['to'] as Map<String, dynamic>,
+          );
+          if (!p.equals(_slot(from).path, entry.path)) {
+            throw const FormatException('Move journal path mismatch');
+          }
           await _withMoveLock(from, to.path, () => _finishMove(from, to));
         }
+        final pending = File(p.join(entry.path, 'pending.json'));
+        final snapshot = await _load(pending);
+        if (snapshot == null) continue;
+        if (_slot(snapshot.path).path != entry.path) {
+          throw const FormatException('Note journal slot mismatch');
+        }
+        final result = await _exclusive(
+          snapshot.path,
+          () => _recover(snapshot.path),
+        );
+        if (result != null) recovered.add(result);
+      } catch (error, stack) {
+        // Startup can isolate a conflicted slot. Operations like a folder
+        // rename still require all journals to resolve and omit this hook.
+        if (onNoteError == null) rethrow;
+        onNoteError(error, stack);
       }
-      final pending = File(p.join(entry.path, 'pending.json'));
-      final snapshot = await _load(pending);
-      if (snapshot == null || _slot(snapshot.path).path != entry.path) continue;
-      final result = await _exclusive(
-        snapshot.path,
-        () => _recover(snapshot.path),
-      );
-      if (result != null) recovered.add(result);
     }
     return recovered;
   }
@@ -152,7 +173,10 @@ class NoteFileGroupStore {
       await _recover(from);
       final previous = await _load(_head(from));
       if (previous == null) return false;
-      if (_head(to).existsSync() || _projection(to, 0).existsSync()) {
+      if (_head(to).existsSync() ||
+          _pending(to).existsSync() ||
+          _moveLog(to).existsSync() ||
+          _projection(to, 0).existsSync()) {
         throw StateError('A local note already exists at the move destination');
       }
       await _verifyProjection(previous);
@@ -180,7 +204,26 @@ class NoteFileGroupStore {
   }
 
   Future<void> _finishMove(String from, NoteSnapshot moved) async {
+    final old = await _load(_head(from));
+    final destination = await _load(_head(moved.path));
+    if ((old == null && destination == null) ||
+        _pending(from).existsSync() ||
+        _pending(moved.path).existsSync() ||
+        _moveLog(moved.path).existsSync() ||
+        [old, destination].nonNulls.any(
+          (s) =>
+              s.noteId != moved.noteId ||
+              s.version != moved.version ||
+              s.digest != moved.digest,
+        ) ||
+        (old != null && old.path != from) ||
+        (destination != null && destination.path != moved.path)) {
+      throw const FileSystemException(
+        'Move journal conflicts with another note',
+      );
+    }
     for (var i = 0; i < moved.members.length; i++) {
+      await _checkDestination(_projection(from, i), moved.members[i]);
       final target = _projection(moved.path, i);
       if (target.existsSync() && !await _matches(target, moved.members[i])) {
         throw const FileSystemException('Move destination changed');
@@ -191,7 +234,8 @@ class NoteFileGroupStore {
     await _writeJson(_head(moved.path), moved);
     for (var i = moved.members.length - 1; i >= 0; i--) {
       final source = _projection(from, i);
-      if (await _matches(source, moved.members[i])) await source.delete();
+      if (await _matches(source, moved.members[i], force: true))
+        await source.delete();
     }
     if (_head(from).existsSync()) await _head(from).delete();
     await _moveLog(from).delete();
@@ -268,6 +312,12 @@ class NoteFileGroupStore {
     if (pending.path != path)
       throw const FormatException('Note journal path mismatch');
     final previous = await _load(_head(path));
+    if (previous != null &&
+        (previous.noteId != pending.noteId ||
+            previous.path != path ||
+            pending.version > previous.version + 1)) {
+      throw StateError('Mismatched note recovery identity');
+    }
     if (previous != null && previous.version >= pending.version) {
       if (previous.version != pending.version ||
           previous.digest != pending.digest) {
@@ -320,6 +370,24 @@ class NoteFileGroupStore {
     NoteSnapshot snapshot, {
     required NoteSnapshot? obsolete,
   }) async {
+    SnapshotPart? prior(int i) =>
+        obsolete != null && i < obsolete.members.length
+        ? obsolete.members[i]
+        : null;
+    // A stopped process leaves a mixture of old and new projections. Check
+    // the whole set before resuming, including attachments we would retire.
+    for (
+      var i = 0;
+      i < snapshot.members.length || i < (obsolete?.members.length ?? 0);
+      i++
+    ) {
+      final target = _projection(snapshot.path, i);
+      if (i < snapshot.members.length &&
+          await _matches(target, snapshot.members[i])) {
+        continue;
+      }
+      await _checkDestination(target, prior(i));
+    }
     for (final index in [
       for (var i = 1; i < snapshot.members.length; i++) i,
       0,
@@ -327,10 +395,7 @@ class NoteFileGroupStore {
       final target = _projection(snapshot.path, index);
       final part = snapshot.members[index];
       if (!await _matches(target, part)) {
-        if (obsolete == null && target.existsSync()) {
-          throw const FileSystemException('New note destination changed');
-        }
-        await _publishFile(_blob(part.digest), target, part);
+        await _publishFile(_blob(part.digest), target, part, prior(index));
       }
       await afterStage?.call(index == 0 ? .body : .attachment);
     }
@@ -338,7 +403,8 @@ class NoteFileGroupStore {
     if (obsolete != null) {
       for (var i = snapshot.members.length; i < obsolete.members.length; i++) {
         final target = _projection(snapshot.path, i);
-        if (await _matches(target, obsolete.members[i])) await target.delete();
+        await _checkDestination(target, obsolete.members[i], force: true);
+        if (target.existsSync()) await target.delete();
       }
     }
     await afterStage?.call(.cleaned);
@@ -405,13 +471,34 @@ class NoteFileGroupStore {
     return checked;
   }
 
-  Future<void> _publishFile(File source, File target, SnapshotPart part) async {
+  Future<void> _checkDestination(
+    File target,
+    SnapshotPart? previous, {
+    bool force = false,
+  }) async {
+    final type = FileSystemEntity.typeSync(target.path, followLinks: false);
+    if (type == FileSystemEntityType.notFound) return;
+    if (type != FileSystemEntityType.file ||
+        previous == null ||
+        !await _matches(target, previous, force: force)) {
+      throw const FileSystemException('Note destination changed during save');
+    }
+  }
+
+  Future<void> _publishFile(
+    File source,
+    File target,
+    SnapshotPart part,
+    SnapshotPart? replacing,
+  ) async {
     final staged = await _stageBytes(source.openRead());
     try {
       if (!await _matches(staged, part)) {
         throw const FileSystemException('Projected note member changed');
       }
       await target.parent.create(recursive: true);
+      // Narrow the race after a long copy. This is not a filesystem CAS.
+      await _checkDestination(target, replacing, force: true);
       await _publishChecked(staged, target, part);
     } finally {
       await _eraseStaging(staged);
@@ -495,6 +582,7 @@ class NoteFileGroupStore {
     SnapshotPart part, {
     bool force = false,
   }) async {
+    if (FileSystemEntity.isLinkSync(file.path)) return false;
     final before = await file.stat();
     if (before.type != FileSystemEntityType.file || before.size != part.length)
       return false;
