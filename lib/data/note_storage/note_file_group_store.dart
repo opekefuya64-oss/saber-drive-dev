@@ -443,7 +443,7 @@ class NoteFileGroupStore {
       return saved;
     }
     final digest = source == null
-        ? sha256.convert(bytes!).toString()
+        ? await _hashBytes(bytes!)
         : await _hash(source);
     final length = source == null ? bytes!.length : await source.length();
     final checked = (digest: digest, length: length);
@@ -570,6 +570,11 @@ class NoteFileGroupStore {
         await entry.delete();
       }
     }
+  }
+
+  static Future<String> _hashBytes(List<int> bytes) async {
+    if (bytes.length < 64 * 1024) return sha256.convert(bytes).toString();
+    return Isolate.run(() => sha256.convert(bytes).toString());
   }
 
   static Future<String> _hash(File file) async => Isolate.run(() async {

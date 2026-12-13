@@ -11,6 +11,10 @@ class PdfEditorImage extends EditorImage {
   /// that the pdf will be loaded from.
   final File? pdfFile;
 
+  // Retain the original cache key for the live renderer. Subsequent saves
+  // read the immutable import even if Android reuses the picker temp path.
+  File? _committedFile;
+
   final _pdfDocument = ValueNotifier<PdfDocument?>(null);
 
   static final log = Logger('PdfEditorImage');
@@ -114,9 +118,14 @@ class PdfEditorImage extends EditorImage {
     final json = super.toJson(assets);
     assert(!json.containsKey('a'));
 
-    json['a'] = pdfFile != null
-        ? assets.addFile(pdfFile!)
+    final source = _committedFile ?? pdfFile;
+    final index = source != null
+        ? assets.addFile(source)
         : assets.addBytes(pdfBytes!);
+    if (_committedFile == null) {
+      assets.onCommitted(index, (file) => _committedFile = file);
+    }
+    json['a'] = index;
     json['pdfi'] = pdfPage;
 
     return json;
@@ -210,7 +219,7 @@ class PdfEditorImage extends EditorImage {
     dstRect: dstRect,
     naturalSize: naturalSize,
     isThumbnail: isThumbnail,
-  );
+  ).._committedFile = _committedFile;
 
   @override
   void dispose() {

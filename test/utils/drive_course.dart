@@ -171,10 +171,12 @@ Future<NoteSnapshot> commitCourse(
   EditorCoreInfo info, {
   NoteSnapshot? expected,
   String path = '/course',
-}) {
+}) async {
   final (bytes, assets) = info.saveToBinary(currentPageIndex: 0);
-  return files.commit(path, [
+  final snapshot = await files.commit(path, [
     (bytes: bytes, file: null),
     for (int i = 0; i < assets.length; i++) assets.source(i),
   ], expected: expected);
+  assets.bindCommittedFiles(files, snapshot);
+  return snapshot;
 }

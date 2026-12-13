@@ -58,6 +58,12 @@ void main() {
       final first = await commitCourse(store, info);
       end('initial');
       expect(first.members.length, 2);
+      info.pages.first.strokes.last.addPoint(const Offset(840, 148));
+      begin();
+      final inSession = await commitCourse(store, info, expected: first);
+      end('inSession');
+      expect(inSession.version, first.version + 1);
+      expect(inSession.members.last, first.members.last);
       final reopened = makeCourse(
         store.member(first, 1),
         List.generate(count, (i) => i),
@@ -65,7 +71,8 @@ void main() {
       addTearDown(reopened.dispose);
       reopened.pages.first.strokes.last.addPoint(const Offset(876, 154));
       begin();
-      final next = await commitCourse(store, reopened, expected: first);
+      final next = await commitCourse(store, reopened, expected: inSession);
+      expect(next.version, inSession.version + 1);
       end('ink');
       expect(next.members.last, first.members.last);
       begin();

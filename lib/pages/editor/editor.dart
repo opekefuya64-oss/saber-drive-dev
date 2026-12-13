@@ -1071,7 +1071,8 @@ class EditorState extends State<Editor> {
         }
 
         if (FileManager.useLocalNoteGroups) {
-          coreInfo.committedSnapshot = await FileManager.commitLocalNote(
+          final store = FileManager.noteGroups;
+          final committed = await FileManager.commitLocalNote(
             coreInfo.filePath,
             [
               (file: null, bytes: bson),
@@ -1079,6 +1080,8 @@ class EditorState extends State<Editor> {
             ],
             previous: coreInfo.committedSnapshot,
           );
+          coreInfo.committedSnapshot = committed;
+          assets.bindCommittedFiles(store, committed);
         } else {
           await Future.wait([
             FileManager.writeFile(filePath, bson, awaitWrite: true),

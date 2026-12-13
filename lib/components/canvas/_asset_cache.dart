@@ -89,6 +89,27 @@ class OrderedAssetCache {
   final log = Logger('OrderedAssetCache');
 
   final List<Object> _cache = [];
+  final _bindings = <int, List<void Function(File)>>{};
+
+  /// Bind only assets captured in this serialization, and only once the
+  /// matching snapshot has been published. Newly inserted pages may already
+  /// occupy different positions by the time asynchronous I/O completes.
+  void onCommitted(int index, void Function(File) callback) {
+    (_bindings[index] ??= []).add(callback);
+  }
+
+  void bindCommittedFiles(NoteFileGroupStore store, NoteSnapshot snapshot) {
+    if (snapshot.members.length != length + 1) {
+      throw StateError('Mismatched committed attachment count');
+    }
+    _bindings.forEach((index, callbacks) {
+      final file = store.member(snapshot, index + 1);
+      for (final bind in callbacks) {
+        bind(file);
+      }
+    });
+    _bindings.clear();
+  }
 
   /// Adds [file] to the cache if not already present
   /// and returns the index of the added item.
