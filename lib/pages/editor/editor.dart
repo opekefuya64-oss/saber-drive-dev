@@ -220,7 +220,10 @@ class EditorState extends State<Editor> {
 
     await _loadCoreInfo(filePath);
 
-    if (mounted && !_disposing && widget.pdfPath != null) {
+    if (mounted &&
+        !_disposing &&
+        !coreInfo.readOnly &&
+        widget.pdfPath != null) {
       await importPdfFromFilePath(widget.pdfPath!);
     }
   }

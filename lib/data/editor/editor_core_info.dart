@@ -358,12 +358,25 @@ class EditorCoreInfo {
     final groups = FileManager.useLocalNoteGroups && !onlyFirstPage
         ? FileManager.noteGroups
         : null;
-    final snapshot = groups != null && groups.hasProjectionOrJournal(path)
-        ? await groups.open(path, adopt: true)
-        : null;
-    final bsonBytes = snapshot == null
-        ? await FileManager.readFile(path + Editor.extension)
-        : await groups!.member(snapshot, 0).readAsBytes();
+    NoteSnapshot? snapshot;
+    Uint8List? bsonBytes;
+    if (groups != null && groups.hasProjectionOrJournal(path)) {
+      try {
+        snapshot = await groups.open(path, adopt: true);
+        if (snapshot != null) bsonBytes = await groups.readEditorBody(snapshot);
+      } catch (error, stack) {
+        if (error is! Exception &&
+            error is! StateError &&
+            error is! TypeError &&
+            error is! ArgumentError) {
+          rethrow;
+        }
+        log.severe('Could not validate note group', error.runtimeType, stack);
+        return EditorCoreInfo(filePath: path, readOnlyReason: .corrupted)
+          ..pages.add(EditorPage());
+      }
+    }
+    bsonBytes ??= await FileManager.readFile(path + Editor.extension);
 
     final String? jsonString;
     if (bsonBytes != null) {

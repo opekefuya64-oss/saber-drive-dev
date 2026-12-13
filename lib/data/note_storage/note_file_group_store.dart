@@ -110,6 +110,37 @@ class NoteFileGroupStore {
   File member(NoteSnapshot snapshot, int index) =>
       _blob(snapshot.members[index].digest);
 
+  /// Reject substituted bodies and broken attachment sets before offering an
+  /// editable page. Opening a scanned handout does not hash every PDF twice.
+  /// Commits check referenced attachments and publication verifies all bytes.
+  Future<Uint8List> readEditorBody(NoteSnapshot snapshot) {
+    final parts = snapshot.members;
+    final objects = _blobs.path;
+    final projection = _projection(snapshot.path, 0).path;
+    return Isolate.run(() async {
+      for (final (i, part) in parts.indexed) {
+        for (final path in [
+          p.join(objects, part.digest),
+          if (i == 0) projection else '$projection.${i - 1}',
+        ]) {
+          if (FileSystemEntity.typeSync(path, followLinks: false) !=
+                  FileSystemEntityType.file ||
+              File(path).lengthSync() != part.length) {
+            throw const FileSystemException('Incomplete local note group');
+          }
+        }
+      }
+      final expected = parts.first.digest;
+      final body = File(p.join(objects, expected)).readAsBytesSync();
+      if (sha256.convert(body).toString() != expected ||
+          (await sha256.bind(File(projection).openRead()).first).toString() !=
+              expected) {
+        throw const FileSystemException('Local note body mismatch');
+      }
+      return body;
+    });
+  }
+
   bool isWriting(String path) =>
       _operations.containsKey(_projection(path, 0).absolute.path);
 
