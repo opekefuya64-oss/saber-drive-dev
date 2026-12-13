@@ -9,6 +9,7 @@ import 'package:uuid/uuid.dart';
 
 part 'note_directory_move.dart';
 part 'note_group_restore.dart';
+part 'note_retirement.dart';
 
 typedef NotePart = ({File? file, List<int>? bytes});
 typedef SnapshotPart = ({String digest, int length});
@@ -76,7 +77,7 @@ class NoteSnapshot {
 /// by Saber. The head manifest is the single publication point for consumers
 /// that need the whole group, including synchronization.
 class NoteFileGroupStore {
-  NoteFileGroupStore(this.root, {this.afterStage});
+  NoteFileGroupStore(this.root, {this.afterStage, this.onRetired});
 
   static const storageName = '.saber-local-versions';
   static const _uuid = Uuid();
@@ -86,6 +87,7 @@ class NoteFileGroupStore {
 
   final Directory root;
   final FutureOr<void> Function(NoteCommitStage stage)? afterStage;
+  final Future<void> Function(String path, String? storeId)? onRetired;
 
   Directory get directory => Directory(p.join(root.path, storageName));
   Directory get _journalDirectory => Directory(p.join(directory.path, 'notes'));
@@ -132,6 +134,16 @@ class NoteFileGroupStore {
     await for (final entry in _journalDirectory.list(followLinks: false)) {
       if (entry is! Directory) continue;
       try {
+        final retiring = await _load(File(p.join(entry.path, 'retiring.json')));
+        if (retiring != null) {
+          if (!p.equals(_slot(retiring.path).path, entry.path)) {
+            throw const FormatException('Mismatched retirement slot');
+          }
+          await _exclusive(
+            retiring.path,
+            () => _recoverRetirement(retiring.path),
+          );
+        }
         final moveLog = File(p.join(entry.path, 'move.json'));
         if (moveLog.existsSync()) {
           final record =
@@ -175,6 +187,7 @@ class NoteFileGroupStore {
       if (previous == null) return false;
       if (_head(to).existsSync() ||
           _pending(to).existsSync() ||
+          _retirement(to).existsSync() ||
           _moveLog(to).existsSync() ||
           _projection(to, 0).existsSync()) {
         throw StateError('A local note already exists at the move destination');
@@ -306,6 +319,7 @@ class NoteFileGroupStore {
   }
 
   Future<NoteSnapshot?> _recover(String path) async {
+    await _recoverRetirement(path);
     final log = _pending(path);
     final pending = await _load(log);
     if (pending == null) return null;

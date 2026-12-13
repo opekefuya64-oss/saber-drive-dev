@@ -45,7 +45,7 @@ class FileManager {
   onDriveCommit;
 
   static NoteFileGroupStore get noteGroups =>
-      NoteFileGroupStore(getRootDirectory());
+      localNoteGroups(getRootDirectory());
 
   static bool get useLocalNoteGroups =>
       !shouldUseRawFilePath && !stows.loggedIn;
@@ -554,6 +554,20 @@ class FileManager {
       }
     } else if (fromFile.existsSync()) {
       await fromFile.rename(toFile.path);
+      if (useLocalNoteGroups &&
+          alsoMoveAssets &&
+          !replaceExistingFile &&
+          [
+            Editor.extension,
+            Editor.extensionOldJson,
+          ].contains(p.extension(fromPath)) &&
+          p.extension(fromPath) == p.extension(toPath)) {
+        await reindexFileMove(
+          noteIndexFile(noteGroups),
+          p.withoutExtension(fromPath).replaceAll(r'\', '/'),
+          p.withoutExtension(toPath).replaceAll(r'\', '/'),
+        );
+      }
     } else {
       log.warning('Tried to move non-existent file from $fromPath to $toPath');
     }
@@ -605,6 +619,35 @@ class FileManager {
 
     final file = getFile(filePath);
     if (!file.existsSync()) return;
+    if (useLocalNoteGroups &&
+        alsoDeleteAssets &&
+        filePath.endsWith(Editor.extension)) {
+      final path = p.withoutExtension(filePath).replaceAll(r'\', '/');
+      await noteGroups.withUserRemoval(
+        path,
+        () =>
+            _removeFileAndAssets(filePath, file, alsoUpload, alsoDeleteAssets),
+      );
+      return;
+    }
+    await _removeFileAndAssets(filePath, file, alsoUpload, alsoDeleteAssets);
+    if (useLocalNoteGroups &&
+        alsoDeleteAssets &&
+        filePath.endsWith(Editor.extensionOldJson) &&
+        !getFile(p.setExtension(filePath, Editor.extension)).existsSync()) {
+      await noteGroups.onRetired?.call(
+        p.withoutExtension(filePath).replaceAll(r'\', '/'),
+        null,
+      );
+    }
+  }
+
+  static Future<void> _removeFileAndAssets(
+    String filePath,
+    File file,
+    bool alsoUpload,
+    bool alsoDeleteAssets,
+  ) async {
     await file.delete();
 
     if (alsoUpload) syncer.uploader.enqueueRel(filePath);
@@ -706,11 +749,22 @@ class FileManager {
     if (!directory.existsSync()) return;
 
     if (recursive) {
-      // call [deleteFile] on all files that are descendants of the directory
-      await for (final entity in directory.list(recursive: true)) {
-        if (entity is File) {
-          await deleteFile(entity.path.substring(documentsDirectory.length));
-        }
+      // Process complete note groups before any individually listed assets.
+      // Directory iteration order is unspecified.
+      final paths = await directory
+          .list(recursive: true, followLinks: false)
+          .where((entry) => entry is File)
+          .map((file) => file.path.substring(documentsDirectory.length))
+          .toList();
+      for (final path in paths.where(
+        (path) => path.endsWith(Editor.extension),
+      )) {
+        await deleteFile(path);
+      }
+      for (final path in paths.where(
+        (path) => !path.endsWith(Editor.extension),
+      )) {
+        await deleteFile(path);
       }
     }
 

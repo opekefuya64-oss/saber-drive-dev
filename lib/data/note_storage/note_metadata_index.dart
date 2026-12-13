@@ -183,6 +183,58 @@ class NoteMetadataIndex {
         );
       });
 
+  void moveRegisteredPath(NoteLibrary library, String from, String to) =>
+      _db.execute(
+        'UPDATE notes SET path=? WHERE account=? AND library=? AND path=? '
+        'AND store_id IS NULL AND local_version=0 AND cloud_only=0 '
+        'AND source_version=0 AND pdf_version=0',
+        [to, ..._library(library), from],
+      );
+
+  /// Explicitly released local identities remain as historical receipts.
+  /// A tombstone is not a legal note path. Reusing the original name must
+  /// never reuse the old ID or turn an old completion into a new save.
+  void retireLocalPath(
+    NoteLibrary local,
+    String path,
+    String? storeId, {
+    NoteLibrary? owner,
+  }) => _transaction(() {
+    final row = noteAt(local, path);
+    if (row != null) {
+      if ((row['store_id'] != null && row['store_id'] != storeId) ||
+          row['source_version'] != 0 ||
+          row['pdf_version'] != 0 ||
+          row['cloud_only'] != 0) {
+        throw StateError('Cannot release a different note');
+      }
+      final args = [..._library(local), row['id']];
+      _db.execute(
+        "UPDATE notes SET path='retired:' || id WHERE account=? AND library=? AND id=?",
+        args,
+      );
+      _db.execute(
+        'DELETE FROM jobs WHERE account=? AND library=? AND note_id=?',
+        args,
+      );
+    }
+    // Stop the owner's outstanding transfers without changing any cloud
+    // receipt. No remote delete or conversion to a virtual note occurs.
+    if (owner == null || storeId == null) return;
+    final cloud = noteAt(owner, path);
+    if (cloud == null || cloud['store_id'] != storeId) return;
+    final args = [..._library(owner), cloud['id']];
+    _db.execute(
+      "UPDATE notes SET source_issue='local_removed' WHERE account=? AND library=? AND id=?",
+      args,
+    );
+    _db.execute(
+      "UPDATE jobs SET conflict=1,last_error='local_removed',lease=NULL,lease_until=NULL "
+      'WHERE account=? AND library=? AND note_id=?',
+      args,
+    );
+  });
+
   String registerPath(NoteLibrary library, String path, int now) =>
       _transaction(() => _registerPath(library, path, now));
 
@@ -213,7 +265,7 @@ class NoteMetadataIndex {
   ).singleOrNull;
 
   List<Row> notes(NoteLibrary library) => _db.select(
-    'SELECT * FROM notes WHERE account=? AND library=? ORDER BY path',
+    "SELECT * FROM notes WHERE account=? AND library=? AND path NOT LIKE 'retired:%' ORDER BY path",
     _library(library),
   );
 
@@ -291,6 +343,9 @@ class NoteMetadataIndex {
     final id =
         byStore?['id'] as String? ?? _registerPath(library, snapshot.path, now);
     final current = byStore ?? readNote(library, id)!;
+    if ((current['path'] as String).startsWith('retired:') ||
+        current['source_issue'] == 'local_removed')
+      return id;
     if (current['cloud_only'] == 1 ||
         (current['store_id'] != null &&
             current['store_id'] != snapshot.noteId)) {

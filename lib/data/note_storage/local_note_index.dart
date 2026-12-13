@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:isolate';
 
 import 'package:path/path.dart' as p;
+import 'package:saber/data/drive/drive_tree.dart';
 import 'package:saber/data/note_storage/note_file_group_store.dart';
 import 'package:saber/data/note_storage/note_metadata_index.dart';
 import 'package:saber/data/note_storage/note_sync_coordinator.dart';
@@ -12,6 +13,40 @@ const localOnlyLibrary = (account: 'local-only', library: 'default');
 
 File noteIndexFile(NoteFileGroupStore store) =>
     File(p.join(store.directory.path, 'index.sqlite'));
+
+NoteFileGroupStore localNoteGroups(Directory root) {
+  final database = noteIndexFile(NoteFileGroupStore(root));
+  return NoteFileGroupStore(
+    root,
+    onRetired: (path, storeId) async {
+      if (!database.existsSync()) return;
+      final marker = File(p.join(database.parent.path, 'drive-owner'));
+      final owner = marker.existsSync()
+          ? (
+              account: await marker.readAsString(),
+              library: DriveSpace.personal.key,
+            )
+          : null;
+      await runNoteIndex(
+        database,
+        (index) => index.retireLocalPath(
+          localOnlyLibrary,
+          path,
+          storeId,
+          owner: owner,
+        ),
+      );
+    },
+  );
+}
+
+Future<void> reindexFileMove(File database, String from, String to) async {
+  if (!database.existsSync()) return;
+  await runNoteIndex(
+    database,
+    (index) => index.moveRegisteredPath(localOnlyLibrary, from, to),
+  );
+}
 
 Future<T> runNoteIndex<T>(
   File file,
