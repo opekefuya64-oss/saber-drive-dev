@@ -56,6 +56,15 @@ class FileManager {
   }
 
   static final fileWriteStream = StreamController<FileOperation>.broadcast();
+  static StreamSubscription<FileSystemEvent>? _watch;
+  static var _watchGeneration = 0;
+  static var _watchEnabled = false;
+  static Future<void>? _cancelWatcher() {
+    final stopped = _watch?.cancel();
+    _watch = null;
+    return stopped;
+  }
+
   static final noteCommitStream = StreamController<NoteSnapshot>.broadcast();
   static Future<void> Function(
     NoteSnapshot snapshot, {
@@ -107,8 +116,13 @@ class FileManager {
     bool shouldWatchRootDirectory = true,
     bool recoverLocalGroups = true,
   }) async {
-    FileManager.documentsDirectory =
-        documentsDirectory ?? await getDocumentsDirectory();
+    final root = documentsDirectory ?? await getDocumentsDirectory();
+    _watchEnabled = shouldWatchRootDirectory;
+    final generation = ++_watchGeneration;
+    final stopped = _cancelWatcher();
+    FileManager.documentsDirectory = root;
+    if (stopped != null) await stopped;
+    if (generation != _watchGeneration) return;
 
     if (shouldWatchRootDirectory && recoverLocalGroups) {
       try {
@@ -125,7 +139,7 @@ class FileManager {
         log.severe('Unable to recover a local note group', error, stack);
       }
     }
-    if (shouldWatchRootDirectory) unawaited(watchRootDirectory());
+    if (generation == _watchGeneration) await resumeDirectoryWatch();
   }
 
   static Future<String> getDocumentsDirectory() async =>
@@ -177,6 +191,7 @@ class FileManager {
       await moveDirContents(oldDir: oldDir, newDir: newDir);
       await oldDir.delete(recursive: true);
     }
+    if (_watchEnabled) await watchRootDirectory();
   }
 
   static Future<void> moveDirContents({
@@ -215,28 +230,64 @@ class FileManager {
     }
   }
 
+  /// Directory notifications are a UI refresh aid. On Windows a removed
+  /// directory can report ERROR_ACCESS_DENIED asynchronously. Keep editor
+  /// commits independent of the watcher and retry when the app resumes.
+  static Future<void> resumeDirectoryWatch() async {
+    if (_watchEnabled && _watch == null) await watchRootDirectory();
+  }
+
   @visibleForTesting
   static Future<void> watchRootDirectory() async {
-    final rootDir = Directory(documentsDirectory);
-    await rootDir.create(recursive: true);
-    if (Platform.isIOS) return;
-    rootDir.watch(recursive: true).listen((event) {
-      final FileOperationType type = switch (event.type) {
-        FileSystemEvent.delete => .delete,
-        FileSystemEvent.create => .write,
-        FileSystemEvent.modify => .write,
-        FileSystemEvent.move => .write,
-        _ =>
-          kDebugMode
-              ? throw UnimplementedError(
-                  'Unhandled FileSystemEvent type: ${event.type}',
-                )
-              : .write,
-      };
-      final path = watchedNotePath(documentsDirectory, event.path);
-      if (isNoteStorePath(path)) return;
-      broadcastFileWrite(type, path);
-    });
+    final root = documentsDirectory;
+    final rootDir = Directory(root);
+    final generation = ++_watchGeneration;
+    bool current() =>
+        generation == _watchGeneration && root == documentsDirectory;
+    void stopped() {
+      if (current()) _watch = null;
+    }
+
+    void failed(Object error) {
+      if (!current()) return;
+      stopped();
+      log.warning('Directory notifications interrupted (${error.runtimeType})');
+    }
+
+    try {
+      final previous = _cancelWatcher();
+      if (previous != null) await previous;
+      if (!current()) return;
+      await rootDir.create(recursive: true);
+      if (Platform.isIOS || !current()) return;
+      _watch = rootDir
+          .watch(recursive: true)
+          .listen(
+            (event) {
+              if (!current()) return;
+              final FileOperationType type = switch (event.type) {
+                FileSystemEvent.delete => .delete,
+                FileSystemEvent.create => .write,
+                FileSystemEvent.modify => .write,
+                FileSystemEvent.move => .write,
+                _ =>
+                  kDebugMode
+                      ? throw UnimplementedError(
+                          'Unhandled FileSystemEvent type: ${event.type}',
+                        )
+                      : .write,
+              };
+              final path = watchedNotePath(root, event.path);
+              if (isNoteStorePath(path)) return;
+              broadcastFileWrite(type, path);
+            },
+            onDone: stopped,
+            onError: failed,
+            cancelOnError: true,
+          );
+    } on FileSystemException catch (error) {
+      failed(error);
+    }
   }
 
   @visibleForTesting

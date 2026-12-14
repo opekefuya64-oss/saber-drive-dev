@@ -378,6 +378,7 @@ class _AppState extends State<App> {
     setupSharingIntent();
     _noteIndexLifecycle = AppLifecycleListener(
       onResume: () {
+        if (Platform.isWindows) unawaited(FileManager.resumeDirectoryWatch());
         unawaited(FileManager.reconcileLocalIndex());
         unawaited(_replayQueuedDriveSample());
       },

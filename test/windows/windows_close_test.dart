@@ -44,6 +44,39 @@ void main() {
     },
   );
 
+  test('switching libraries cancels the old watcher and delivers current relative paths only', () async {
+    setupMockPathProvider();
+    setupMockFlutterSecureStorage();
+    FlavorConfig.setup();
+    final temp = await Directory.systemTemp.createTemp('sbr-switch-');
+    final old = Directory('${temp.path}/old');
+    final next = Directory('${temp.path}/next');
+    final seen = <String>[];
+    final fileReady = Completer<void>();
+    final events = FileManager.fileWriteStream.stream.listen((event) {
+      seen.add(event.filePath);
+      if (event.filePath == '/最新' && !fileReady.isCompleted)
+        fileReady.complete();
+    });
+    try {
+      await FileManager.init(documentsDirectory: old.path);
+      await FileManager.init(documentsDirectory: next.path);
+      await FileManager.resumeDirectoryWatch();
+      await File('${old.path}/old.sbn2').writeAsString('old');
+      await File('${next.path}/最新.sbn2').writeAsString('new');
+      await fileReady.future.timeout(const Duration(seconds: 5));
+      expect(seen, isNotEmpty);
+      expect(seen, everyElement('/最新'));
+    } finally {
+      await events.cancel();
+      await FileManager.init(
+        documentsDirectory: temp.path,
+        shouldWatchRootDirectory: false,
+      );
+      await temp.delete(recursive: true);
+    }
+  });
+
   test(
     'coalesces close events and rechecks editors after async writes',
     () async {
