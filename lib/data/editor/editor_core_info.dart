@@ -100,6 +100,11 @@ class EditorCoreInfo {
   bool get isEmpty => pages.every((EditorPage page) => page.isEmpty);
   bool get isNotEmpty => !isEmpty;
 
+  /// Build a new handout before its first commit. Do not open or adopt a
+  /// file at this path, which can only be installed if it remains empty.
+  factory forHandout(String path) =>
+      EditorCoreInfo(filePath: path)..backgroundPattern = .none;
+
   @visibleForTesting
   new({required this.filePath, this.readOnlyReason})
     : nextImageId = 0,

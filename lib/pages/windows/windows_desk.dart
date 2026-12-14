@@ -115,7 +115,9 @@ class _WindowsDeskState extends State<WindowsDesk> {
                         ),
                         const SizedBox(height: 8),
                         Text(
-                          '直接打开电脑上的课件，按 Ctrl+F 查找文字。阅读时不会创建笔记或更改原文件。',
+                          local
+                              ? '只读打开课件，按 F3 查找文字。要写笔记，点击“新建批注副本”从当前页开始，原文件保持不变。'
+                              : '只读打开电脑上的课件，按 F3 查找文字。',
                           style: theme.textTheme.bodyMedium?.copyWith(
                             color: colors.onPrimaryContainer,
                           ),
@@ -171,11 +173,11 @@ class _WindowsDeskState extends State<WindowsDesk> {
                     ),
                   ),
                 const SizedBox(height: 14),
-                if (local) ...[
-                  const WindowsDrivePanel(),
-                  const SizedBox(height: 16),
-                ],
                 const DriveSelfCheck(),
+                if (local) ...[
+                  const SizedBox(height: 16),
+                  const WindowsDrivePanel(),
+                ],
               ],
             ),
           ),

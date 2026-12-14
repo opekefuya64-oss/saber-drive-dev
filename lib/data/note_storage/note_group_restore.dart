@@ -1,6 +1,37 @@
 part of 'note_file_group_store.dart';
 
 extension NoteGroupRestore on NoteFileGroupStore {
+  /// Capture the input once. The editor measures the immutable object that
+  /// will actually be installed, even for a file in a synced desktop folder.
+  /// Never repurpose an existing editor path or attach a cloud account.
+  Future<NoteSnapshot> createFromAttachment({
+    required String path,
+    required File source,
+    required Future<List<int>> Function(File captured) buildBody,
+    required void Function() beforeCommit,
+  }) => _exclusive(path, () async {
+    await _recover(path);
+    if (await _load(_head(path)) != null) {
+      throw StateError('Existing note protected');
+    }
+    await _checkEmpty(path);
+    final attachment = await _stage((file: source, bytes: null));
+    if (attachment.length == 0) throw const FormatException('Empty attachment');
+    final body = await buildBody(_blob(attachment.digest));
+    if (body.isEmpty) throw const FormatException('Empty note body');
+    final main = await _stage((file: null, bytes: body));
+    final next = NoteSnapshot(
+      noteId: NoteFileGroupStore._uuid.v4(),
+      path: path,
+      version: 1,
+      committedAt: DateTime.now().millisecondsSinceEpoch,
+      members: [main, attachment],
+    );
+    await _checkEmpty(path);
+    beforeCommit();
+    return _publish(next, null);
+  });
+
   /// Install only a decoded, independently verified remote group. The index
   /// reserves a local ID before download for post-commit crash recovery.
   Future<NoteSnapshot> installRestore({

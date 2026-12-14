@@ -42,6 +42,7 @@ void main() {
     );
     await tester.pump();
     expect(find.text('课件.pdf'), findsOneWidget);
+    expect(find.text('新建批注副本'), findsNothing);
     expect(find.byType(TextField), findsNothing);
     await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
     await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
@@ -59,4 +60,28 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.f3);
     expect(find.byType(TextField), findsNothing);
   });
+
+  testWidgets(
+    'a user-picked handout alone offers copy, with no implicit import',
+    (tester) async {
+      var called = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: WindowsPdfReader(
+            document: document,
+            title: '课件.pdf',
+            annotate: (page, count) async {
+              called++;
+              throw const FileSystemException('test only');
+            },
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.text('新建批注副本'), findsOneWidget);
+      expect(called, 0);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpAndSettle();
+    },
+  );
 }

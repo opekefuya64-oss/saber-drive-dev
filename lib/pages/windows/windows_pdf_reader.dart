@@ -5,12 +5,22 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:pdfrx/pdfrx.dart';
+import 'package:saber/data/file_manager/file_manager.dart';
+import 'package:saber/data/windows/windows_pdf_note.dart';
+import 'package:saber/pages/editor/editor.dart';
 
-/// A file viewer only. No note is imported and no file associations change.
+/// A viewer by default. Only a user-picked local PDF offers a separate,
+/// explicit copy action. Temporary and Drive previews always stay read-only.
 class WindowsPdfReader extends StatefulWidget {
-  const new({super.key, required this.document, required this.title});
+  const new({
+    super.key,
+    required this.document,
+    required this.title,
+    this.annotate,
+  });
   final PdfDocument document;
   final String title;
+  final Future<String> Function(int pageNumber, int pageCount)? annotate;
 
   static Future<void> pick(BuildContext context) async {
     try {
@@ -25,7 +35,7 @@ class WindowsPdfReader extends StatefulWidget {
           !File(path).existsSync()) {
         throw const FormatException();
       }
-      await show(context, path);
+      await show(context, path, localFile: true);
     } catch (_) {
       if (context.mounted) {
         ScaffoldMessenger.of(
@@ -39,10 +49,13 @@ class WindowsPdfReader extends StatefulWidget {
     BuildContext context,
     String path, {
     String? title,
+    bool localFile = false,
   }) async {
     PdfDocument? opened;
     try {
       await pdfrxFlutterInitialize();
+      final source = File(path);
+      final stat = localFile ? source.statSync() : null;
       final document = opened = await PdfDocument.openFile(
         path,
         useProgressiveLoading: true,
@@ -52,6 +65,9 @@ class WindowsPdfReader extends StatefulWidget {
         builder: (_) => WindowsPdfReader(
           document: document,
           title: title ?? p.basename(path),
+          annotate: stat != null && FileManager.useLocalNoteGroups
+              ? (page, count) => _localCopy(source, stat, page, count)
+              : null,
         ),
       );
       await Navigator.of(context).push(route);
@@ -69,6 +85,44 @@ class WindowsPdfReader extends StatefulWidget {
     }
   }
 
+  static Future<String> _localCopy(
+    File input,
+    FileStat opened,
+    int page,
+    int count,
+  ) async {
+    final store = FileManager.noteGroups;
+    void check() {
+      if (!FileManager.useLocalNoteGroups ||
+          FileManager.documentsDirectory != store.root.path) {
+        throw StateError('Local library changed');
+      }
+    }
+
+    check();
+    final name = p.basenameWithoutExtension(input.path).trim();
+    final title =
+        name.length <= 84 &&
+            FileManager.validateFilename(name) == null &&
+            !Editor.isReservedPath('/$name') &&
+            !name.startsWith('.')
+        ? '$name · 批注'
+        : 'PDF 批注';
+    final path = await FileManager.suffixFilePathToMakeItUnique('/$title');
+    final result = await createWindowsPdfNote(
+      input: input,
+      opened: opened,
+      pageNumber: page,
+      pageCount: count,
+      store: store,
+      path: path,
+      check: check,
+      installed: FileManager.acceptRestoredNote,
+    );
+    check();
+    return result.path;
+  }
+
   @override
   State<WindowsPdfReader> createState() => _WindowsPdfReaderState();
 }
@@ -79,7 +133,31 @@ class _WindowsPdfReaderState extends State<WindowsPdfReader> {
   final _focus = FocusNode();
   final _text = TextEditingController();
   var _page = 1, _total = 0;
-  var _find = false;
+  var _find = false, _copying = false;
+
+  Future<void> _annotate() async {
+    final action = widget.annotate;
+    if (action == null || _copying || _total == 0) return;
+    setState(() => _copying = true);
+    String? path;
+    try {
+      path = await action(_page, _total);
+    } catch (error) {
+      if (mounted) {
+        final message = error is PdfInputChanged
+            ? '原 PDF 已发生变化，请重新打开后再批注。'
+            : '未能打开批注副本。请检查剩余空间和文件完整性。原 PDF 不受影响。';
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(message)));
+      }
+    } finally {
+      if (mounted) setState(() => _copying = false);
+    }
+    if (!mounted || path == null || ModalRoute.of(context)?.isCurrent != true)
+      return;
+    await Navigator.of(context)
+        .push<void>(MaterialPageRoute(builder: (_) => Editor(path: path)));
+  }
 
   late final _document = PdfViewer(
     PdfDocumentRefDirect(widget.document, autoDispose: false),
@@ -126,7 +204,8 @@ class _WindowsPdfReaderState extends State<WindowsPdfReader> {
       return KeyEventResult.ignored;
     }
     final keyboard = HardwareKeyboard.instance;
-    if ((event.logicalKey == LogicalKeyboardKey.keyF &&
+    if (((event.logicalKey == LogicalKeyboardKey.keyF ||
+                event.physicalKey == PhysicalKeyboardKey.keyF) &&
             keyboard.isControlPressed &&
             !keyboard.isAltPressed) ||
         event.logicalKey == LogicalKeyboardKey.f3) {
@@ -201,139 +280,165 @@ class _WindowsPdfReaderState extends State<WindowsPdfReader> {
         : count == 0
         ? (_search.isSearching ? '查找中' : '无结果')
         : '${(_search.currentIndex ?? 0) + 1} / $count';
-    return CallbackShortcuts(
-      bindings: {
-        if (_find) const SingleActivator(LogicalKeyboardKey.escape): _closeFind,
-        if (!_find) ...{
-          const SingleActivator(LogicalKeyboardKey.pageDown): () =>
-              _go(_page + 1),
-          const SingleActivator(LogicalKeyboardKey.pageUp): () =>
-              _go(_page - 1),
+    return PopScope(
+      canPop: !_copying,
+      child: CallbackShortcuts(
+        bindings: {
+          if (_find)
+            const SingleActivator(LogicalKeyboardKey.escape): _closeFind,
+          if (!_find) ...{
+            const SingleActivator(LogicalKeyboardKey.pageDown): () =>
+                _go(_page + 1),
+            const SingleActivator(LogicalKeyboardKey.pageUp): () =>
+                _go(_page - 1),
+          },
         },
-      },
-      child: Focus(
-        autofocus: true,
-        child: Scaffold(
-          appBar: AppBar(
-            title: Text(widget.title, overflow: TextOverflow.ellipsis),
-            actions: [
-              IconButton(
-                tooltip: '查找文字  Ctrl+F',
-                icon: const Icon(Icons.search),
-                onPressed: _find ? _closeFind : _showFind,
-              ),
-              IconButton(
-                tooltip: '缩小',
-                icon: const Icon(Icons.remove),
-                onPressed: ready ? () => _viewer.zoomDown() : null,
-              ),
-              IconButton(
-                tooltip: '放大',
-                icon: const Icon(Icons.add),
-                onPressed: ready ? () => _viewer.zoomUp() : null,
-              ),
-              const SizedBox(width: 8),
-            ],
-          ),
-          body: Column(
-            children: [
-              if (_find)
-                Material(
-                  color: colors.surfaceContainerLow,
-                  child: Center(
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 640),
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(12, 6, 8, 8),
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: TextField(
-                                autofocus: true,
-                                focusNode: _focus,
-                                controller: _text,
-                                enabled: ready,
-                                decoration: const InputDecoration(
-                                  isDense: true,
-                                  hintText: '查找 PDF 文字',
-                                  border: OutlineInputBorder(),
+        child: Focus(
+          autofocus: true,
+          child: Scaffold(
+            appBar: AppBar(
+              title: Text(widget.title, overflow: TextOverflow.ellipsis),
+              actions: [
+                if (widget.annotate != null)
+                  if (MediaQuery.sizeOf(context).width >= 620)
+                    TextButton.icon(
+                      onPressed: ready && !_copying ? _annotate : null,
+                      icon: const Icon(Icons.edit_note),
+                      label: const Text('新建批注副本'),
+                    )
+                  else
+                    IconButton(
+                      tooltip: '新建本机批注副本',
+                      onPressed: ready && !_copying ? _annotate : null,
+                      icon: const Icon(Icons.edit_note),
+                    ),
+                IconButton(
+                  tooltip: '查找文字  F3 / Ctrl+F',
+                  icon: const Icon(Icons.search),
+                  onPressed: _find ? _closeFind : _showFind,
+                ),
+                IconButton(
+                  tooltip: '缩小',
+                  icon: const Icon(Icons.remove),
+                  onPressed: ready ? () => _viewer.zoomDown() : null,
+                ),
+                IconButton(
+                  tooltip: '放大',
+                  icon: const Icon(Icons.add),
+                  onPressed: ready ? () => _viewer.zoomUp() : null,
+                ),
+                const SizedBox(width: 8),
+              ],
+            ),
+            body: Column(
+              children: [
+                if (_find)
+                  Material(
+                    color: colors.surfaceContainerLow,
+                    child: Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 640),
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(12, 6, 8, 8),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: TextField(
+                                  autofocus: true,
+                                  focusNode: _focus,
+                                  controller: _text,
+                                  enabled: ready,
+                                  decoration: const InputDecoration(
+                                    isDense: true,
+                                    hintText: '查找 PDF 文字',
+                                    border: OutlineInputBorder(),
+                                  ),
+                                  onChanged: (value) {
+                                    if (value.isEmpty) {
+                                      _search.resetTextSearch();
+                                    } else {
+                                      _search.startTextSearch(value);
+                                    }
+                                    _update();
+                                  },
+                                  onSubmitted: (s) {
+                                    if (_search.hasMatches) {
+                                      _search.goToNextMatch();
+                                    } else if (s.isNotEmpty) {
+                                      _search.startTextSearch(
+                                        s,
+                                        searchImmediately: true,
+                                      );
+                                    }
+                                    _focus.requestFocus();
+                                  },
                                 ),
-                                onChanged: (value) {
-                                  if (value.isEmpty) {
-                                    _search.resetTextSearch();
-                                  } else {
-                                    _search.startTextSearch(value);
-                                  }
-                                  _update();
-                                },
-                                onSubmitted: (s) {
-                                  if (_search.hasMatches) {
-                                    _search.goToNextMatch();
-                                  } else if (s.isNotEmpty) {
-                                    _search.startTextSearch(
-                                      s,
-                                      searchImmediately: true,
-                                    );
-                                  }
-                                  _focus.requestFocus();
-                                },
                               ),
-                            ),
-                            const SizedBox(width: 12),
-                            Text(
-                              result,
-                              style: Theme.of(context).textTheme.labelMedium,
-                            ),
-                            IconButton(
-                              tooltip: '上一个匹配项',
-                              onPressed: count > 0
-                                  ? _search.goToPrevMatch
-                                  : null,
-                              icon: const Icon(Icons.keyboard_arrow_up),
-                            ),
-                            IconButton(
-                              tooltip: '下一个匹配项',
-                              onPressed: count > 0
-                                  ? _search.goToNextMatch
-                                  : null,
-                              icon: const Icon(Icons.keyboard_arrow_down),
-                            ),
-                            IconButton(
-                              tooltip: '关闭查找',
-                              onPressed: _closeFind,
-                              icon: const Icon(Icons.close),
-                            ),
-                          ],
+                              const SizedBox(width: 12),
+                              Text(
+                                result,
+                                style: Theme.of(context).textTheme.labelMedium,
+                              ),
+                              IconButton(
+                                tooltip: '上一个匹配项',
+                                onPressed: count > 0
+                                    ? _search.goToPrevMatch
+                                    : null,
+                                icon: const Icon(Icons.keyboard_arrow_up),
+                              ),
+                              IconButton(
+                                tooltip: '下一个匹配项',
+                                onPressed: count > 0
+                                    ? _search.goToNextMatch
+                                    : null,
+                                icon: const Icon(Icons.keyboard_arrow_down),
+                              ),
+                              IconButton(
+                                tooltip: '关闭查找',
+                                onPressed: _closeFind,
+                                icon: const Icon(Icons.close),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
                     ),
                   ),
-                ),
-              Expanded(child: _document),
-              if (ready)
-                SafeArea(
-                  top: false,
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      IconButton(
-                        tooltip: '上一页',
-                        onPressed: _page > 1 ? () => _go(_page - 1) : null,
-                        icon: const Icon(Icons.chevron_left),
-                      ),
-                      TextButton(
-                        onPressed: _jump,
-                        child: Text('第 $_page / $_total 页'),
-                      ),
-                      IconButton(
-                        tooltip: '下一页',
-                        onPressed: _page < _total ? () => _go(_page + 1) : null,
-                        icon: const Icon(Icons.chevron_right),
-                      ),
-                    ],
+                if (_copying) ...[
+                  const LinearProgressIndicator(),
+                  const Padding(
+                    padding: EdgeInsets.all(8),
+                    child: Text('正在保存本机副本，原 PDF 保持不变…'),
                   ),
-                ),
-            ],
+                ],
+                Expanded(child: _document),
+                if (ready)
+                  SafeArea(
+                    top: false,
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        IconButton(
+                          tooltip: '上一页',
+                          onPressed: _page > 1 ? () => _go(_page - 1) : null,
+                          icon: const Icon(Icons.chevron_left),
+                        ),
+                        TextButton(
+                          onPressed: _jump,
+                          child: Text('第 $_page / $_total 页'),
+                        ),
+                        IconButton(
+                          tooltip: '下一页',
+                          onPressed: _page < _total
+                              ? () => _go(_page + 1)
+                              : null,
+                          icon: const Icon(Icons.chevron_right),
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
           ),
         ),
       ),
