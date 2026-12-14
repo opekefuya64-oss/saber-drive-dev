@@ -66,3 +66,28 @@ coverage/
 
 # temp files for fdroid pubspec.lock
 /tmpfdroid/
+
+# Private test configuration, signing material and desktop distribution.
+/dist/
+*.jks
+*.keystore
+*.pfx
+*.p12
+*.pem
+*.key
+key.properties
+fallback-key.properties
+google-services.json
+GoogleService-Info.plist
+client_secret*.json
+*credentials.json
+.env
+.env.local
+.saber-local-versions/
+*.sba
+*.sbn
+*.sbn2
+*.sbn2.[0-9]*
+*.apk
+*.sqlite-wal
+*.sqlite-shm
